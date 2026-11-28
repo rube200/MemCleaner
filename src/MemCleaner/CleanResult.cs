@@ -3,35 +3,65 @@ using System.Collections.Generic;
 namespace MemCleaner;
 
 internal sealed record CleanResult(
-    MemoryStatus Before,
-    MemoryStatus After,
+    MemoryStatus? Before,
+    MemoryStatus? After,
     IReadOnlyList<string> Failures,
     TimeSpan Duration)
 {
-    private ulong InUseFreed => Drop(Before.InUse, After.InUse);
+    public ulong? TotalFreed => Readings is var (before, after)
+        ? FreeGain(before, after) ?? InUseDrop(before, after)
+        : null;
 
-    private ulong? CacheCleared =>
-        Before.Cached is { } before && After.Cached is { } after ? Drop(before, after) : null;
+    public string Title
+    {
+        get
+        {
+            var duration = $"in {Duration.TotalSeconds:0.0} s";
+            if (TotalFreed is not { } freed)
+                return $"{(Complete ? "Cleaned" : "Partly cleaned")} {duration}";
 
-    public ulong TotalFreed => InUseFreed + (CacheCleared ?? 0);
-
-    public string Title => (Failures.Count == 0 ? "Freed" : "Partly cleaned: freed") +
-                           $" {Memory.FormatBytes(TotalFreed)} in {Duration.TotalSeconds:0.0} s";
+            var prefix = Complete ? "Freed" : "Partly cleaned: freed";
+            return $"{prefix} {Memory.FormatBytes(freed)} {duration}";
+        }
+    }
 
     public string Summary
     {
         get
         {
-            var summary = $"RAM {Before.UsedPercent}% → {After.UsedPercent}%";
-            if (CacheCleared is { } cache)
-                summary += $"\nFrom apps {Memory.FormatBytes(InUseFreed)} · From file cache {Memory.FormatBytes(cache)}";
-
-            return Failures.Count == 0 ? summary : $"{summary}\nFailed: {string.Join(", ", Failures)}";
+            var summary = Readings is var (before, after)
+                ? Usage(before, after)
+                : "Memory use could not be read.";
+            return Complete ? summary : $"{summary}\nFailed: {string.Join(", ", Failures)}";
         }
     }
 
-    private static ulong Drop(ulong before, ulong after)
+    private bool Complete => Failures.Count == 0;
+
+    private (MemoryStatus Before, MemoryStatus After)? Readings =>
+        Before is { } before && After is { } after ? (before, after) : null;
+
+    private static string Usage(MemoryStatus before, MemoryStatus after)
     {
-        return before - Math.Min(before, after);
+        var usage = $"RAM {before.UsedPercent}% → {after.UsedPercent}%";
+        if (FreeGain(before, after) is not { } freed)
+            return usage;
+
+        var fromApps = Math.Min(InUseDrop(before, after), freed);
+        return $"{usage}\nFrom apps {Memory.FormatBytes(fromApps)} · " +
+               $"From file cache {Memory.FormatBytes(freed - fromApps)}";
+    }
+
+    private static ulong InUseDrop(MemoryStatus before, MemoryStatus after)
+    {
+        return before.InUse > after.InUse ? before.InUse - after.InUse : 0;
+    }
+
+    private static ulong? FreeGain(MemoryStatus before, MemoryStatus after)
+    {
+        if (before.Free is not { } freeBefore || after.Free is not { } freeAfter)
+            return null;
+
+        return freeAfter > freeBefore ? freeAfter - freeBefore : 0;
     }
 }

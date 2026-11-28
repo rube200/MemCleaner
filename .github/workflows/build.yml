@@ -34,7 +34,7 @@ jobs:
         id: dotnet
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       - name: Cache NuGet packages
         uses: actions/cache@v6
@@ -42,6 +42,9 @@ jobs:
           path: ${{ env.NUGET_PACKAGES }}
           key: nuget-${{ runner.os }}-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj') }}
           restore-keys: nuget-${{ runner.os }}-
+
+      - name: Test
+        run: dotnet test --project tests/MemCleaner.Tests/MemCleaner.Tests.csproj -c Release
 
       - name: Publish native AOT exe
         run: dotnet publish src/MemCleaner/MemCleaner.csproj -c Release -r win-x64 -o publish

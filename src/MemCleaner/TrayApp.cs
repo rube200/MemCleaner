@@ -1,9 +1,10 @@
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Windows.Win32.System.Com;
+using Windows.Win32.System.Threading;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
-using Windows.Win32.UI.Shell;
-using Windows.Win32.UI.WindowsAndMessaging;
+using Microsoft.Win32.SafeHandles;
 
 namespace MemCleaner;
 
@@ -15,12 +16,14 @@ internal static unsafe class TrayApp
 
     private const uint CleanDone = PInvoke.WM_APP + 2;
     private const uint RemoteClean = PInvoke.WM_APP + 3;
+    private const uint RemoteExit = PInvoke.WM_APP + 4;
     private const uint KeySelect = PInvoke.NIN_SELECT | PInvoke.NINF_KEY;
     private const nint LowWordMask = 0xFFFF;
     private const int HighWordShift = 16;
 
     private const nuint RefreshTimer = 1;
     private const uint RefreshIntervalMs = 3000;
+    private const uint RefreshToleranceMs = 500;
 
     private const int SignalAttempts = 20;
     private const int SignalRetryMs = 100;
@@ -32,18 +35,43 @@ internal static unsafe class TrayApp
 
     private const long MillisecondsPerMinute = 60_000;
     private const long MinutesPerHour = 60;
+    private const long MinutesPerDay = 24 * MinutesPerHour;
 
     private static HWND _hwnd;
-    private static MemoryStatus _lastStatus;
+    private static MemoryStatus? _lastStatus;
     private static bool _startWithWindows;
     private static uint _taskbarCreated;
     private static bool _hotkeyRegistered;
-    private static (long AtMs, ulong Freed)? _lastClean;
+    private static bool _sessionNotifications;
+    private static (long AtMs, ulong? Freed)? _lastClean;
+
+    private static string ClickHint =>
+        _hotkeyRegistered ? $"\nClick or {HotkeyName} to clean" : "\nClick to clean";
 
     public static bool SignalRunningInstance()
     {
+        return Signal(RemoteClean);
+    }
+
+    public static bool SignalExit()
+    {
+        return Signal(RemoteExit);
+    }
+
+    public static SafeFileHandle? OpenRunningInstance()
+    {
         var hwnd = PInvoke.FindWindow(WindowClass);
-        return !hwnd.IsNull && PInvoke.PostMessage(hwnd, RemoteClean, default, default);
+        uint processId;
+        if (hwnd.IsNull || PInvoke.GetWindowThreadProcessId(hwnd, &processId) == 0)
+            return null;
+
+        var process = PInvoke.OpenProcess_SafeHandle(PROCESS_ACCESS_RIGHTS.PROCESS_SYNCHRONIZE, false, processId);
+        if (!process.IsInvalid)
+            return process;
+
+        var error = Marshal.GetLastPInvokeError();
+        process.Dispose();
+        return error == (int)WIN32_ERROR.ERROR_INVALID_PARAMETER ? null : throw new Win32Exception(error);
     }
 
     public static int SignalStartingInstance()
@@ -61,14 +89,15 @@ internal static unsafe class TrayApp
 
     public static int Run()
     {
-        _ = PInvoke.CoInitializeEx(COINIT.COINIT_APARTMENTTHREADED);
+        var comResult = PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);
+        BackgroundMode.Enter();
         if (CreateWindow() is { } problem)
         {
             ProblemReporter.Report("Could not start", problem, true);
             return 1;
         }
 
-        var warnings = Start();
+        var warnings = Start(comResult);
         if (warnings.Count > 0)
             ProblemReporter.Report(AppName, string.Join("\n", warnings), false);
 
@@ -79,6 +108,24 @@ internal static unsafe class TrayApp
         }
 
         return 0;
+    }
+
+    public static string TimeAgo(long elapsedMs)
+    {
+        var minutes = elapsedMs / MillisecondsPerMinute;
+        return minutes switch
+        {
+            < 1 => "just now",
+            < MinutesPerHour => $"{minutes} min ago",
+            < MinutesPerDay => $"{minutes / MinutesPerHour} h {minutes % MinutesPerHour} min ago",
+            _ => $"{minutes / MinutesPerDay} d {minutes % MinutesPerDay / MinutesPerHour} h ago"
+        };
+    }
+
+    private static bool Signal(uint message)
+    {
+        var hwnd = PInvoke.FindWindow(WindowClass);
+        return !hwnd.IsNull && PInvoke.PostMessage(hwnd, message, default, default);
     }
 
     private static string? CreateWindow()
@@ -106,7 +153,7 @@ internal static unsafe class TrayApp
         return _hwnd.IsNull ? $"Could not create the tray window (error {Marshal.GetLastPInvokeError()})." : null;
     }
 
-    private static List<string> Start()
+    private static List<string> Start(HRESULT comResult)
     {
         var warnings = new List<string>();
         TrayIcon.Attach(_hwnd);
@@ -117,23 +164,29 @@ internal static unsafe class TrayApp
         var remoteFilterError = AllowMessage(RemoteClean);
         if ((taskbarFilterError ?? trayFilterError ?? remoteFilterError) is { } filterError)
             warnings.Add(
-                $"Windows refused tray messages (error {filterError}); right-click and relaunch-to-clean may not work.");
+                $"Windows refused tray messages (error {filterError}); tray clicks and relaunch-to-clean may not work.");
 
         _hotkeyRegistered =
             PInvoke.RegisterHotKey(_hwnd, HotkeyId, HotkeyModifiers | HOT_KEY_MODIFIERS.MOD_NOREPEAT, HotkeyKey);
         if (!_hotkeyRegistered)
-            warnings.Add($"{HotkeyName} is already used by another app. Right-click the tray icon to clean.");
+            warnings.Add($"{HotkeyName} is used by another app.");
 
         if (!Cleaner.EnablePrivileges())
             warnings.Add("Could not enable the privileges needed to clean memory; cleaning may fail.");
 
         Refresh();
-        if (PInvoke.SetTimer(_hwnd, RefreshTimer, RefreshIntervalMs, null) == 0)
-            warnings.Add(
-                $"Could not start the refresh timer (error {Marshal.GetLastPInvokeError()}); the tray icon won't update.");
+        if (StartRefreshTimer() is { } timerProblem)
+            warnings.Add(timerProblem);
 
+        _sessionNotifications = PInvoke.WTSRegisterSessionNotification(_hwnd, PInvoke.NOTIFY_FOR_THIS_SESSION);
         if (ProblemReporter.RegisterEventSource() is { } eventSourceError)
             warnings.Add($"Could not register the Event Log source: {eventSourceError}");
+
+        if (comResult.Failed)
+        {
+            warnings.Add($"Could not start COM (error 0x{comResult.Value:X8}); Start with Windows won't work.");
+            return warnings;
+        }
 
         try
         {
@@ -147,6 +200,16 @@ internal static unsafe class TrayApp
         }
 
         return warnings;
+    }
+
+    private static string? StartRefreshTimer()
+    {
+        if (OsVersion.IsSupported &&
+            PInvoke.SetCoalescableTimer(_hwnd, RefreshTimer, RefreshIntervalMs, null, RefreshToleranceMs) != 0)
+            return null;
+
+        return $"Could not start the refresh timer (error {Marshal.GetLastPInvokeError()}); " +
+               "the tray icon won't update.";
     }
 
     private static int? AllowMessage(uint message)
@@ -196,8 +259,16 @@ internal static unsafe class TrayApp
                 Refresh();
                 return true;
 
+            case PInvoke.WM_WTSSESSION_CHANGE:
+                OnSessionChange((uint)wParam.Value);
+                return true;
+
             case CleanDone:
                 OnCleanDone();
+                return true;
+
+            case RemoteExit:
+                Exit();
                 return true;
 
             case PInvoke.WM_DESTROY:
@@ -212,12 +283,16 @@ internal static unsafe class TrayApp
         Refresh();
         return true;
     }
-    
+
     private static void OnTrayEvent(WPARAM wParam, LPARAM lParam)
     {
         switch ((uint)(lParam.Value & LowWordMask))
         {
-            case PInvoke.WM_CONTEXTMENU or KeySelect when TrayIcon.ModernCallbacks:
+            case PInvoke.NIN_SELECT or KeySelect when TrayIcon.ModernCallbacks:
+            case PInvoke.WM_LBUTTONUP when !TrayIcon.ModernCallbacks:
+                StartClean();
+                break;
+            case PInvoke.WM_CONTEXTMENU when TrayIcon.ModernCallbacks:
             {
                 var anchor = unchecked((uint)wParam.Value);
                 ShowMenu(unchecked((short)anchor), unchecked((short)(anchor >> HighWordShift)));
@@ -243,13 +318,18 @@ internal static unsafe class TrayApp
                 ToggleStartWithWindows();
                 break;
             case MenuCommand.Exit:
-                if (!PInvoke.DestroyWindow(_hwnd))
-                    ProblemReporter.Report("Could not exit",
-                        $"Closing the tray window failed (error {Marshal.GetLastPInvokeError()}).", true);
+                Exit();
                 break;
             default:
                 throw new InvalidOperationException($"Unknown menu command {(int)command}.");
         }
+    }
+
+    private static void Exit()
+    {
+        if (!PInvoke.DestroyWindow(_hwnd))
+            ProblemReporter.Report("Could not exit",
+                $"Closing the tray window failed (error {Marshal.GetLastPInvokeError()}).", true);
     }
 
     private static void StartClean()
@@ -269,25 +349,25 @@ internal static unsafe class TrayApp
             ProblemReporter.Report("Memory clean failed", exception?.Message ?? "Unknown error", true,
                 exception?.ToString());
         else if (result.Failures.Count == 0)
-            _ = TrayIcon.TryShowBalloon(result.Title, result.Summary, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO);
+            TrayIcon.ShowBalloon(result.Title, result.Summary, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO);
         else
             ProblemReporter.Report(result.Title, result.Summary, false);
     }
 
     private static void ToggleStartWithWindows()
     {
-        if (!_startWithWindows && StartupTask.LocationProblem() is { } locationProblem)
-        {
-            ProblemReporter.Report("Can't start with Windows from here", locationProblem, false);
-            return;
-        }
-
         try
         {
             if (_startWithWindows)
+            {
                 StartupTask.Disable();
-            else
-                StartupTask.Enable();
+            }
+            else if (StartupTask.Enable() is { } locationProblem)
+            {
+                ProblemReporter.Report("Can't start with Windows from here", locationProblem, false);
+                return;
+            }
+
             _startWithWindows = !_startWithWindows;
         }
         catch (Exception ex)
@@ -296,43 +376,53 @@ internal static unsafe class TrayApp
         }
     }
 
+    private static void OnSessionChange(uint change)
+    {
+        switch (change)
+        {
+            case PInvoke.WTS_SESSION_LOCK:
+                _ = PInvoke.KillTimer(_hwnd, RefreshTimer);
+                break;
+            case PInvoke.WTS_SESSION_UNLOCK:
+                Refresh();
+                if (StartRefreshTimer() is { } timerProblem)
+                    ProblemReporter.Report(AppName, timerProblem, false);
+                break;
+        }
+    }
+
     private static void OnDestroy()
     {
         if (_hotkeyRegistered)
             _ = PInvoke.UnregisterHotKey(_hwnd, HotkeyId);
+        if (_sessionNotifications)
+            _ = PInvoke.WTSUnRegisterSessionNotification(_hwnd);
         TrayIcon.Remove();
+        IconRenderer.Release();
         PInvoke.PostQuitMessage(0);
     }
 
     private static void Refresh()
     {
-        var status = Memory.GetStatus() ?? _lastStatus;
-        _lastStatus = status;
-        TrayIcon.Update(status.UsedPercent, Tooltip(status));
+        _lastStatus = Memory.GetStatus() ?? _lastStatus;
+        TrayIcon.Update(_lastStatus?.UsedPercent ?? IconRenderer.UnknownPercent, Tooltip(_lastStatus));
     }
 
-    private static string Tooltip(MemoryStatus status)
+    private static string Tooltip(MemoryStatus? status)
     {
         if (CleanJob.IsRunning)
             return $"{AppName} — cleaning…";
 
-        var text =
-            $"RAM {status.UsedPercent}% — {Memory.FormatBytes(status.Used)} / {Memory.FormatBytes(status.Total)}";
-        if (status.Cached is { } cached)
+        var text = status is { } current
+            ? $"RAM {current.UsedPercent}% — {Memory.FormatBytes(current.Used)} / {Memory.FormatBytes(current.Total)}"
+            : $"{AppName} — memory use unavailable";
+        if (status?.Cached is { } cached)
             text += $"\nCache {Memory.FormatBytes(cached)}";
-        if (_lastClean is { } lastClean)
-            text += $"\nLast cleaned {TimeAgo(lastClean.AtMs)} (−{Memory.FormatBytes(lastClean.Freed)})";
-        return text + (_hotkeyRegistered ? $"\n{HotkeyName} or right-click to clean" : "\nRight-click to clean");
-    }
+        if (_lastClean is not { } lastClean)
+            return text + ClickHint;
 
-    private static string TimeAgo(long atMs)
-    {
-        var minutes = (Environment.TickCount64 - atMs) / MillisecondsPerMinute;
-        return minutes switch
-        {
-            < 1 => "just now",
-            < MinutesPerHour => $"{minutes} min ago",
-            _ => $"{minutes / MinutesPerHour} h {minutes % MinutesPerHour} min ago"
-        };
+        var freed = lastClean.Freed is { } bytes ? $" (−{Memory.FormatBytes(bytes)})" : "";
+        text += $"\nLast cleaned {TimeAgo(Environment.TickCount64 - lastClean.AtMs)}{freed}";
+        return text + ClickHint;
     }
 }

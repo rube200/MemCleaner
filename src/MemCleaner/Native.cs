@@ -10,8 +10,6 @@ internal static unsafe partial class Native
     public const int MemoryFlushModifiedList = 3;
     public const int MemoryPurgeStandbyList = 4;
 
-    public const string SeProfileSingleProcessName = "SeProfileSingleProcessPrivilege";
-
     [LibraryImport("ntdll.dll")]
     public static partial int NtSetSystemInformation(int systemInformationClass, void* systemInformation,
         uint systemInformationLength);

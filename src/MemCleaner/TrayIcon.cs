@@ -1,6 +1,3 @@
-using Windows.Win32.UI.Shell;
-using Windows.Win32.UI.WindowsAndMessaging;
-
 namespace MemCleaner;
 
 internal static unsafe class TrayIcon
@@ -8,7 +5,7 @@ internal static unsafe class TrayIcon
     public const uint CallbackMessage = PInvoke.WM_APP + 1;
 
     private const uint IconId = 1;
-    private const int NoIconPercent = -1;
+    private const int NoIconPercent = int.MinValue;
     private const char Ellipsis = '…';
 
     private static HWND _owner;
@@ -19,6 +16,8 @@ internal static unsafe class TrayIcon
     private static (string Title, string Text, NOTIFY_ICON_INFOTIP_FLAGS Flags)? _pendingBalloon;
 
     public static bool ModernCallbacks { get; private set; }
+
+    public static bool IsAttached => !_owner.IsNull;
 
     public static void Attach(HWND owner)
     {
@@ -46,14 +45,27 @@ internal static unsafe class TrayIcon
                            NOTIFY_ICON_DATA_FLAGS.NIF_TIP | NOTIFY_ICON_DATA_FLAGS.NIF_SHOWTIP);
         SetText(data.szTip.AsSpan(), tooltip);
 
-        var adding = !_added;
-        if (!PInvoke.Shell_NotifyIcon(adding ? NOTIFY_ICON_MESSAGE.NIM_ADD : NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data))
+        var expected = _added ? NOTIFY_ICON_MESSAGE.NIM_MODIFY : NOTIFY_ICON_MESSAGE.NIM_ADD;
+        var fallback = _added ? NOTIFY_ICON_MESSAGE.NIM_ADD : NOTIFY_ICON_MESSAGE.NIM_MODIFY;
+        NOTIFY_ICON_MESSAGE done;
+        if (PInvoke.Shell_NotifyIcon(expected, in data))
+        {
+            done = expected;
+        }
+        else if (PInvoke.Shell_NotifyIcon(fallback, in data))
+        {
+            done = fallback;
+        }
+        else
+        {
+            _added = false;
             return;
+        }
 
         _added = true;
         _tooltip = tooltip;
 
-        if (adding)
+        if (done == NOTIFY_ICON_MESSAGE.NIM_ADD)
         {
             data.uVersion = PInvoke.NOTIFYICON_VERSION_4;
             ModernCallbacks = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_SETVERSION, in data);
@@ -63,35 +75,44 @@ internal static unsafe class TrayIcon
             return;
 
         _pendingBalloon = null;
-        _ = TryShowBalloon(pending.Title, pending.Text, pending.Flags);
+        ShowBalloon(pending.Title, pending.Text, pending.Flags);
     }
-    
-    public static bool TryShowBalloon(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags)
-    {
-        if (_owner.IsNull)
-            return false;
 
+    public static void ShowBalloon(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags)
+    {
         if (!_added)
         {
             _pendingBalloon = (title, text, flags);
-            return true;
+            return;
         }
 
         var data = NewData(NOTIFY_ICON_DATA_FLAGS.NIF_INFO);
-        SetText(data.szInfoTitle.AsSpan(), title);
-        SetText(data.szInfo.AsSpan(), text);
-        data.dwInfoFlags = flags | NOTIFY_ICON_INFOTIP_FLAGS.NIIF_NOSOUND;
-        _ = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
-        return true;
+        SetBalloon(ref data, title, text, flags);
+        if (PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data))
+            return;
+
+        _added = false;
+        _pendingBalloon = (title, text, flags);
     }
-    
+
     public static void Remove()
     {
         _ = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, NewData(0));
+        _ = PInvoke.DestroyIcon(_icon);
+        _icon = default;
+        _iconPercent = NoIconPercent;
         _added = false;
         _owner = default;
     }
-    
+
+    public static void SetBalloon(ref NOTIFYICONDATAW data, string title, string text,
+        NOTIFY_ICON_INFOTIP_FLAGS flags)
+    {
+        SetText(data.szInfoTitle.AsSpan(), title);
+        SetText(data.szInfo.AsSpan(), text);
+        data.dwInfoFlags = flags | NOTIFY_ICON_INFOTIP_FLAGS.NIIF_NOSOUND;
+    }
+
     public static void SetText(Span<char> buffer, string text)
     {
         var capacity = buffer.Length - 1;

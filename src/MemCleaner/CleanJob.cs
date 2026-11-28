@@ -27,6 +27,7 @@ internal static class CleanJob
 
     private static void Run(HWND window, uint doneMessage)
     {
+        BackgroundMode.RunCurrentThreadAtFullSpeed();
         try
         {
             Volatile.Write(ref _result, Cleaner.Clean());
