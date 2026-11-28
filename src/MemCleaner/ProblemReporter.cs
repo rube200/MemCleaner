@@ -1,7 +1,7 @@
+using System.Globalization;
 using System.IO;
 using System.Security;
 using Windows.Win32.System.EventLog;
-using Windows.Win32.UI.Shell;
 using Microsoft.Win32;
 
 namespace MemCleaner;
@@ -33,16 +33,17 @@ internal static class ProblemReporter
 
     public static void Report(string title, string message, bool isError, string? details = null)
     {
-        message = WithLogFailure(message, Log(title, details ?? message, isError));
-        if (!TrayIcon.TryShowBalloon(title, message,
-                isError ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING))
-            StandaloneNotification.Show(title, message, isError);
+        message = Logged(title, message, isError, details);
+        var notificationIconFlags = NotificationFlags(isError);
+        if (TrayIcon.IsAttached)
+            TrayIcon.ShowBalloon(title, message, notificationIconFlags);
+        else
+            StandaloneNotification.Show(title, message, notificationIconFlags);
     }
 
     public static void ReportWithoutTray(string title, string message, bool isError, string? details = null)
     {
-        message = WithLogFailure(message, Log(title, details ?? message, isError));
-        StandaloneNotification.Show(title, message, isError);
+        StandaloneNotification.Show(title, Logged(title, message, isError, details), NotificationFlags(isError));
     }
 
     public static string? RegisterEventSource()
@@ -66,6 +67,11 @@ internal static class ProblemReporter
         }
     }
 
+    private static NOTIFY_ICON_INFOTIP_FLAGS NotificationFlags(bool isError)
+    {
+        return isError ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING;
+    }
+
     private static bool Log(string title, string message, bool isError)
     {
         var text = $"{title}: {message}";
@@ -80,9 +86,11 @@ internal static class ProblemReporter
         return logFileError is null || eventLogError == NoError;
     }
 
-    private static string WithLogFailure(string message, bool logged)
+    private static string Logged(string title, string message, bool isError, string? details)
     {
-        return logged ? message : $"{message}\n(The error log could not be written either.)";
+        return Log(title, details ?? message, isError)
+            ? message
+            : $"{message}\n(The error log could not be written either.)";
     }
 
     private static string? WriteLogFile(string text, bool isError)
@@ -99,9 +107,10 @@ internal static class ProblemReporter
                 if (file is { Exists: true, Length: > MaxLogBytes })
                     File.Move(path, Path.Combine(directory, OldLogFileName), true);
 
+                var timestamp = DateTime.Now.ToString(TimestampFormat, CultureInfo.InvariantCulture);
                 var level = isError ? "ERROR" : "WARN ";
                 File.AppendAllText(path,
-                    $"{DateTime.Now.ToString(TimestampFormat)} {level} {text.ReplaceLineEndings(LineSeparator)}{Environment.NewLine}");
+                    $"{timestamp} {level} {text.ReplaceLineEndings(LineSeparator)}{Environment.NewLine}");
             }
 
             return null;

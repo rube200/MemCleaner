@@ -1,6 +1,3 @@
-using Windows.Win32.UI.Shell;
-using Windows.Win32.UI.WindowsAndMessaging;
-
 namespace MemCleaner;
 
 internal static unsafe class StandaloneNotification
@@ -11,12 +8,25 @@ internal static unsafe class StandaloneNotification
     private const int MillisecondsPerSecond = 1000;
     private const int DisplayMarginMs = 1000;
 
-    public static void Show(string title, string text, bool isError)
+    public static void Show(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags)
+    {
+        var (icon, boxStyle) = flags switch
+        {
+            NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR => (PInvoke.IDI_ERROR, MESSAGEBOX_STYLE.MB_ICONERROR),
+            NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING => (PInvoke.IDI_WARNING, MESSAGEBOX_STYLE.MB_ICONWARNING),
+            _ => (PInvoke.IDI_INFORMATION, MESSAGEBOX_STYLE.MB_ICONINFORMATION)
+        };
+
+        if (!TryShowBalloon(title, text, flags, icon))
+            _ = PInvoke.MessageBox(default, text, title, boxStyle | MESSAGEBOX_STYLE.MB_SETFOREGROUND);
+    }
+
+    private static bool TryShowBalloon(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags, PCWSTR icon)
     {
         var hwnd = PInvoke.CreateWindowEx(0, PInvoke.WC_STATIC, TrayApp.AppName, 0, 0, 0, 0, 0, HWND.HWND_MESSAGE, null,
             null, null);
         if (hwnd.IsNull)
-            return;
+            return false;
 
         try
         {
@@ -27,19 +37,17 @@ internal static unsafe class StandaloneNotification
                 uID = IconId,
                 uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_ICON | NOTIFY_ICON_DATA_FLAGS.NIF_TIP |
                          NOTIFY_ICON_DATA_FLAGS.NIF_INFO,
-                hIcon = PInvoke.LoadIcon(default, isError ? PInvoke.IDI_ERROR : PInvoke.IDI_WARNING),
-                dwInfoFlags = (isError ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING)
-                              | NOTIFY_ICON_INFOTIP_FLAGS.NIIF_NOSOUND
+                hIcon = PInvoke.LoadIcon(default, icon)
             };
             TrayIcon.SetText(data.szTip.AsSpan(), TrayApp.AppName);
-            TrayIcon.SetText(data.szInfoTitle.AsSpan(), title);
-            TrayIcon.SetText(data.szInfo.AsSpan(), text);
+            TrayIcon.SetBalloon(ref data, title, text, flags);
 
             if (!PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data))
-                return;
+                return false;
 
             Thread.Sleep(DisplayMilliseconds());
             _ = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, in data);
+            return true;
         }
         finally
         {

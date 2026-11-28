@@ -1,4 +1,4 @@
-using Windows.Win32.UI.WindowsAndMessaging;
+using System.ComponentModel;
 
 namespace MemCleaner;
 
@@ -13,6 +13,9 @@ internal static class TrayMenu
     public static MenuCommand Show(HWND owner, int x, int y, bool cleaning, bool startWithWindows)
     {
         using var menu = PInvoke.CreatePopupMenu_SafeHandle();
+        if (menu.IsInvalid)
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not create the tray menu.");
+
         _ = PInvoke.AppendMenu(menu, cleaning ? MENU_ITEM_FLAGS.MF_GRAYED : MENU_ITEM_FLAGS.MF_STRING,
             (nuint)MenuCommand.Clean, cleaning ? "Cleaning…" : "Clean memory");
         _ = PInvoke.SetMenuDefaultItem(menu, (uint)MenuCommand.Clean, MenuItemByCommand);

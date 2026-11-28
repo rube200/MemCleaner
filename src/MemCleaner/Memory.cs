@@ -17,29 +17,31 @@ internal static unsafe class Memory
         if (!PInvoke.GlobalMemoryStatusEx(ref status))
             return null;
 
-        var (standby, modified) = GetPageLists();
-        return new MemoryStatus(status.ullTotalPhys, status.ullAvailPhys, (int)status.dwMemoryLoad, standby, modified);
+        var (cached, modified, free) = GetPageLists();
+        return new MemoryStatus(status.ullTotalPhys, status.ullAvailPhys, (int)status.dwMemoryLoad, cached, modified,
+            free);
     }
 
-    public static ulong PagesToBytes(nuint pages)
+    private static ulong PagesToBytes(nuint pages)
     {
         return pages * PageSize;
     }
 
-    private static (ulong? Standby, ulong? Modified) GetPageLists()
+    private static (ulong? Cached, ulong? Modified, ulong? Free) GetPageLists()
     {
         MemoryListInformation lists;
         var status = Windows.Wdk.PInvoke.NtQuerySystemInformation(
             (SystemInformationClass)Native.SystemMemoryListInformation, &lists, (uint)sizeof(MemoryListInformation),
             null);
         if (status != NTSTATUS.STATUS_SUCCESS)
-            return (null, null);
+            return (null, null, null);
 
-        nuint standby = 0;
+        var cached = lists.ModifiedPageCount;
         foreach (var pages in lists.PageCountByPriority)
-            standby += pages;
+            cached += pages;
 
-        return (PagesToBytes(standby), PagesToBytes(lists.ModifiedPageCount));
+        return (PagesToBytes(cached), PagesToBytes(lists.ModifiedPageCount),
+            PagesToBytes(lists.FreePageCount + lists.ZeroPageCount));
     }
 
     public static string FormatBytes(ulong bytes)
@@ -49,7 +51,7 @@ internal static unsafe class Memory
             : $"{bytes >> MegabyteShift} MB";
     }
 
-    public static bool EnablePrivilege(string name)
+    public static bool EnablePrivileges(params ReadOnlySpan<string> names)
     {
         HANDLE token;
         if (!PInvoke.OpenProcessToken(PInvoke.GetCurrentProcess(), TOKEN_ACCESS_MASK.TOKEN_ADJUST_PRIVILEGES, &token))
@@ -57,22 +59,30 @@ internal static unsafe class Memory
 
         try
         {
-            if (!PInvoke.LookupPrivilegeValue(null, name, out var luid))
-                return false;
-
-            var privileges = new TOKEN_PRIVILEGES { PrivilegeCount = 1 };
-            privileges.Privileges[0] = new LUID_AND_ATTRIBUTES
-            {
-                Luid = luid,
-                Attributes = TOKEN_PRIVILEGES_ATTRIBUTES.SE_PRIVILEGE_ENABLED
-            };
-
-            return PInvoke.AdjustTokenPrivileges(token, false, &privileges, 0, null, null)
-                   && (WIN32_ERROR)Marshal.GetLastPInvokeError() != WIN32_ERROR.ERROR_NOT_ALL_ASSIGNED;
+            var allEnabled = true;
+            foreach (var name in names)
+                allEnabled &= EnablePrivilege(token, name);
+            return allEnabled;
         }
         finally
         {
             _ = PInvoke.CloseHandle(token);
         }
+    }
+
+    private static bool EnablePrivilege(HANDLE token, string name)
+    {
+        if (!PInvoke.LookupPrivilegeValue(null, name, out var luid))
+            return false;
+
+        var privileges = new TOKEN_PRIVILEGES { PrivilegeCount = 1 };
+        privileges.Privileges[0] = new LUID_AND_ATTRIBUTES
+        {
+            Luid = luid,
+            Attributes = TOKEN_PRIVILEGES_ATTRIBUTES.SE_PRIVILEGE_ENABLED
+        };
+
+        return PInvoke.AdjustTokenPrivileges(token, false, &privileges, 0, null, null)
+               && (WIN32_ERROR)Marshal.GetLastPInvokeError() != WIN32_ERROR.ERROR_NOT_ALL_ASSIGNED;
     }
 }

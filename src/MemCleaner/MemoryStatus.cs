@@ -4,12 +4,11 @@ internal readonly record struct MemoryStatus(
     ulong Total,
     ulong Available,
     int UsedPercent,
-    ulong? Standby,
-    ulong? Modified)
+    ulong? Cached,
+    ulong? Modified,
+    ulong? Free)
 {
     public ulong Used => Total - Available;
 
     public ulong InUse => Modified is { } modified ? Used - Math.Min(Used, modified) : Used;
-
-    public ulong? Cached => Standby + Modified;
 }

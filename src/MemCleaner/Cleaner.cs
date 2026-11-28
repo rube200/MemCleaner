@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace MemCleaner;
@@ -9,34 +10,32 @@ internal static unsafe class Cleaner
 
     private static readonly nuint FlushFileCache = nuint.MaxValue;
 
+    private static readonly (string Name, Func<string?> Run)[] Steps =
+    [
+        ("working sets", static () => RunMemoryListCommand(Native.MemoryEmptyWorkingSets)),
+        ("system cache", FlushSystemFileCache),
+        ("modified list", static () => RunMemoryListCommand(Native.MemoryFlushModifiedList)),
+        ("standby list", static () => RunMemoryListCommand(Native.MemoryPurgeStandbyList)),
+        ("page combining", CombinePages),
+        ("registry cache", FlushRegistryCache)
+    ];
+
     public static bool EnablePrivileges()
     {
-        var profile = Memory.EnablePrivilege(Native.SeProfileSingleProcessName);
-        var quota = Memory.EnablePrivilege(PInvoke.SE_INCREASE_QUOTA_NAME);
-        return profile && quota;
+        return Memory.EnablePrivileges(PInvoke.SE_PROF_SINGLE_PROCESS_NAME, PInvoke.SE_INCREASE_QUOTA_NAME);
     }
 
     public static CleanResult Clean()
     {
         var started = Stopwatch.GetTimestamp();
-        var before = Memory.GetStatus() ?? default;
-
-        (string Name, Func<string?> Run)[] steps =
-        [
-            ("working sets", () => RunMemoryListCommand(Native.MemoryEmptyWorkingSets)),
-            ("system cache", FlushSystemFileCache),
-            ("modified list", () => RunMemoryListCommand(Native.MemoryFlushModifiedList)),
-            ("standby list", () => RunMemoryListCommand(Native.MemoryPurgeStandbyList)),
-            ("page combining", CombinePages),
-            ("registry cache", FlushRegistryCache)
-        ];
+        var before = Memory.GetStatus();
 
         var failures = new List<string>();
-        foreach (var (name, run) in steps)
+        foreach (var (name, run) in Steps)
             if (run() is { } problem)
                 failures.Add($"{name} ({problem})");
 
-        return new CleanResult(before, Memory.GetStatus() ?? default, failures, Stopwatch.GetElapsedTime(started));
+        return new CleanResult(before, Memory.GetStatus(), failures, Stopwatch.GetElapsedTime(started));
     }
 
     private static string? RunMemoryListCommand(int command)
@@ -48,7 +47,7 @@ internal static unsafe class Cleaner
     {
         return PInvoke.SetSystemFileCacheSize(FlushFileCache, FlushFileCache, NoCacheLimitFlags)
             ? null
-            : DescribeWin32((WIN32_ERROR)Marshal.GetLastPInvokeError());
+            : Describe(Marshal.GetLastPInvokeError());
     }
 
     private static string? CombinePages()
@@ -66,24 +65,17 @@ internal static unsafe class Cleaner
     private static string? SetSystemInformation(int informationClass, void* data, uint size)
     {
         var status = (NTSTATUS)Native.NtSetSystemInformation(informationClass, data, size);
-        return status == NTSTATUS.STATUS_SUCCESS ? null : DescribeNtStatus(status);
+        return status == NTSTATUS.STATUS_SUCCESS ? null : Describe(status);
     }
 
-    private static string DescribeNtStatus(NTSTATUS status)
+    private static string Describe(NTSTATUS status)
     {
-        return status == NTSTATUS.STATUS_PRIVILEGE_NOT_HELD ? "privilege not held"
-            : status == NTSTATUS.STATUS_ACCESS_DENIED ? "access denied"
-            : status == NTSTATUS.STATUS_NOT_SUPPORTED ? "not supported"
-            : $"0x{(uint)status:X8}";
+        var error = PInvoke.RtlNtStatusToDosError(status);
+        return error == (uint)WIN32_ERROR.ERROR_MR_MID_NOT_FOUND ? $"0x{(uint)status:X8}" : Describe((int)error);
     }
 
-    private static string DescribeWin32(WIN32_ERROR error)
+    private static string Describe(int error)
     {
-        return error switch
-        {
-            WIN32_ERROR.ERROR_PRIVILEGE_NOT_HELD => "privilege not held",
-            WIN32_ERROR.ERROR_ACCESS_DENIED => "access denied",
-            _ => $"error {(uint)error}"
-        };
+        return new Win32Exception(error).Message.TrimEnd('.');
     }
 }

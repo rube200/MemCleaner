@@ -1,10 +1,13 @@
 using Windows.Win32.Graphics.Gdi;
-using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace MemCleaner;
 
 internal static unsafe class IconRenderer
 {
+    public const int UnknownPercent = -1;
+
+    private const string UnknownText = "?";
+    private const uint Gray = 0xFF616161;
     private const uint Green = 0xFF2E7D32;
     private const uint Amber = 0xFFC77700;
     private const uint Red = 0xFFC62828;
@@ -33,43 +36,78 @@ internal static unsafe class IconRenderer
     private static HFONT _font;
     private static int _fontHeight;
 
+    private static HDC _dc;
+    private static HBITMAP _color;
+    private static HBITMAP _mask;
+    private static void* _bits;
+    private static int _canvasSize;
+
     public static HICON Create(int percent, HWND window)
     {
         var size = IconSize(window);
-        var dc = PInvoke.CreateCompatibleDC();
-        var color = CreateColorBitmap(dc, size, out var pixels);
-        var mask = CreateOpaqueMask(size);
-        try
-        {
-            if (dc.IsNull || color.IsNull || mask.IsNull)
-                return default;
+        if (!EnsureCanvas(size))
+            return default;
 
-            var oldBitmap = PInvoke.SelectObject(dc, color);
-            DrawPercent(dc, pixels, size, percent);
-            MakeOpaque(pixels);
-            RoundCorners(pixels, size, CornerRadius(size));
-            PInvoke.SelectObject(dc, oldBitmap);
+        var pixels = new Span<uint>(_bits, size * size);
+        var oldBitmap = PInvoke.SelectObject(_dc, _color);
+        DrawPercent(_dc, pixels, size, percent);
+        MakeOpaque(pixels);
+        RoundCorners(pixels, size, CornerRadius(size));
+        PInvoke.SelectObject(_dc, oldBitmap);
 
-            var info = new ICONINFO { fIcon = true, hbmMask = mask, hbmColor = color };
-            return PInvoke.CreateIconIndirect(&info);
-        }
-        finally
+        var info = new ICONINFO { fIcon = true, hbmMask = _mask, hbmColor = _color };
+        return PInvoke.CreateIconIndirect(&info);
+    }
+
+    public static void Release()
+    {
+        ReleaseCanvas();
+        _ = PInvoke.DeleteDC(_dc);
+        _ = PInvoke.DeleteObject(_font);
+        _dc = default;
+        _font = default;
+    }
+
+    private static bool EnsureCanvas(int size)
+    {
+        if (size == _canvasSize)
+            return true;
+
+        ReleaseCanvas();
+        if (_dc.IsNull)
+            _dc = PInvoke.CreateCompatibleDC();
+        _color = CreateColorBitmap(_dc, size, out _bits);
+        _mask = CreateOpaqueMask(size);
+        if (_dc.IsNull || _color.IsNull || _mask.IsNull)
         {
-            _ = PInvoke.DeleteObject(color);
-            _ = PInvoke.DeleteObject(mask);
-            _ = PInvoke.DeleteDC(dc);
+            ReleaseCanvas();
+            return false;
         }
+
+        _canvasSize = size;
+        return true;
+    }
+
+    private static void ReleaseCanvas()
+    {
+        _ = PInvoke.DeleteObject(_color);
+        _ = PInvoke.DeleteObject(_mask);
+        _color = default;
+        _mask = default;
+        _bits = null;
+        _canvasSize = 0;
     }
 
     private static int IconSize(HWND window)
     {
-        var size = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 14393)
-            ? PInvoke.GetSystemMetricsForDpi(SYSTEM_METRICS_INDEX.SM_CXSMICON, PInvoke.GetDpiForWindow(window))
-            : PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSMICON);
+        if (!OsVersion.IsSupported)
+            return FallbackSize;
+
+        var size = PInvoke.GetSystemMetricsForDpi(SYSTEM_METRICS_INDEX.SM_CXSMICON, PInvoke.GetDpiForWindow(window));
         return size > 0 ? size : FallbackSize;
     }
 
-    private static HBITMAP CreateColorBitmap(HDC dc, int size, out Span<uint> pixels)
+    private static HBITMAP CreateColorBitmap(HDC dc, int size, out void* pixels)
     {
         var bitmapInfo = new BITMAPINFO
         {
@@ -86,7 +124,7 @@ internal static unsafe class IconRenderer
 
         void* bits;
         var bitmap = PInvoke.CreateDIBSection(dc, &bitmapInfo, DIB_USAGE.DIB_RGB_COLORS, &bits, default, 0);
-        pixels = bitmap.IsNull ? default : new Span<uint>(bits, size * size);
+        pixels = bitmap.IsNull ? null : bits;
         return bitmap;
     }
 
@@ -94,7 +132,6 @@ internal static unsafe class IconRenderer
     {
         Span<byte> maskBits =
             stackalloc byte[(size + MaskRowAlignmentBits - 1) / MaskRowAlignmentBits * MaskRowAlignmentBytes * size];
-        maskBits.Clear();
         fixed (byte* maskPointer = maskBits)
         {
             return PInvoke.CreateBitmap(size, size, 1, 1, maskPointer);
@@ -104,7 +141,7 @@ internal static unsafe class IconRenderer
     private static void DrawPercent(HDC dc, Span<uint> pixels, int size, int percent)
     {
         var background = BackgroundColor(percent);
-        var text = percent.ToString();
+        var text = percent == UnknownPercent ? UnknownText : percent.ToString();
         var oldFont = PInvoke.SelectObject(dc, Font(FontHeight(size, text)));
         _ = PInvoke.SetBkMode(dc, BACKGROUND_MODE.TRANSPARENT);
         _ = PInvoke.SetTextColor(dc, (COLORREF)TextColor);
@@ -126,6 +163,7 @@ internal static unsafe class IconRenderer
     {
         return percent switch
         {
+            UnknownPercent => Gray,
             < AmberFromPercent => Green,
             < RedFromPercent => Amber,
             _ => Red
@@ -139,13 +177,12 @@ internal static unsafe class IconRenderer
 
     private static HFONT Font(int height)
     {
-        switch (_font.IsNull)
+        if (!_font.IsNull)
         {
-            case false when height == _fontHeight:
+            if (height == _fontHeight)
                 return _font;
-            case false:
-                _ = PInvoke.DeleteObject(_font);
-                break;
+
+            _ = PInvoke.DeleteObject(_font);
         }
 
         _font = CreateFont(height);
@@ -202,8 +239,8 @@ internal static unsafe class IconRenderer
 
     private static void MakeOpaque(Span<uint> pixels)
     {
-        foreach (ref var pixel in pixels)
-            pixel |= OpaqueAlpha;
+        for (var i = 0; i < pixels.Length; i++)
+            pixels[i] |= OpaqueAlpha;
     }
 
     private static int CornerRadius(int size)

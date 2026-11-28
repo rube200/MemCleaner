@@ -10,23 +10,46 @@ It's a single native exe (no .NET runtime needed) that stays light while it sits
 Download `MemCleaner.exe` from the [latest release](../../releases/latest), put it in a folder under
 `C:\Program Files`, and run it. It asks for administrator rights (UAC), which cleaning memory needs.
 
+It runs on 64-bit Windows 10 version 1607 or later, and Windows 11.
+
+To update, right-click the tray icon → **Exit**, replace `MemCleaner.exe` with the new one and run it again. Start
+with Windows keeps working as long as the exe stays in the same place.
+
 ## Using it
 
-The tray icon shows the percentage of RAM in use: green below 60%, amber up to 79%, red from 80%. Hover it for
-used / total memory, the file cache size and when you last cleaned.
+The tray icon shows the percentage of RAM in use: green below 60%, amber up to 79%, red from 80%. A grey **?** means
+Windows hasn't reported memory use yet. Hover it for used / total memory, the file cache size and when you last
+cleaned.
 
-To clean, press **Ctrl+Alt+M**, right-click the icon → **Clean memory**, or launch the exe again. A notification
-then shows what was freed, for example:
+To clean, click the icon, press **Ctrl+Alt+M**, right-click it → **Clean memory**, or launch the exe again. If
+another app already uses Ctrl+Alt+M, MemCleaner says so when it starts. A notification then shows what was freed,
+for example:
 
 > **Freed 4.6 GB in 1.4 s**  
-> RAM 72% → 41%  
+> RAM 72% → 64%  
 > From apps 1.2 GB · From file cache 3.4 GB
 
-**From apps** is memory running programs were holding but not using; they get it back when they need it. **From
-file cache** is recently used files Windows kept in RAM; they're read from disk again next time.
+**Freed** is how much RAM is completely free afterwards that wasn't before. **From apps** is memory running programs
+were holding but not using; they get it back when they need it. **From file cache** is recently used files Windows
+kept in RAM; they're read from disk again next time. Windows already counts the file cache as available, so clearing
+it doesn't lower the RAM percentage, only freeing app memory does.
+
+If a step of the clean fails, the notification starts with **Partly cleaned** and adds a **Failed:** line naming the
+steps that didn't work.
 
 **Start with Windows** (right-click menu) starts the tray at logon without a UAC prompt. Because it then runs as
-administrator, it only works when the exe is in Program Files, where other programs can't replace it.
+administrator, it only works when the exe is in Program Files, where other programs can't replace it. It needs an
+administrator account: a standard account gets a UAC prompt at every logon instead.
+
+While it sits in the tray it runs in Windows' efficiency mode, and it stops refreshing the icon while the PC is
+locked. To close it, right-click the icon → **Exit**.
+
+## Uninstalling
+
+Run `MemCleaner.exe --uninstall`; it asks for administrator rights (UAC) first. It closes the running tray app,
+removes its startup task and deletes the exe, plus its `MemCleaner` folder if nothing else is in it. If Windows won't
+let it delete the exe right away, the exe is deleted the next time you restart Windows instead, and the notification
+tells you so. The error log in `%LocalAppData%\MemCleaner` is kept; delete that folder too if you don't need it.
 
 ## What a clean does
 
@@ -47,10 +70,13 @@ Problems show as a notification and are written to `%LocalAppData%\MemCleaner\er
 
 ## Building
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download). The native exe also needs Visual Studio's
+Requires the [.NET 11 SDK](https://dotnet.microsoft.com/download). The native exe also needs Visual Studio's
 **Desktop development with C++** workload.
 
+Run the tests, then build the exe into `publish`:
+
 ```shell
+dotnet test --project tests/MemCleaner.Tests/MemCleaner.Tests.csproj -c Release
 dotnet publish src/MemCleaner/MemCleaner.csproj -c Release -r win-x64 -o publish
 ```
 

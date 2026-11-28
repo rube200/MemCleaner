@@ -10,11 +10,16 @@ AppDomain.CurrentDomain.UnhandledException += static (_, e) =>
         exception?.ToString());
 };
 
+if (args is [Uninstaller.Switch])
+    return Environment.IsPrivilegedProcess
+        ? Uninstaller.Run()
+        : Elevation.RelaunchAsAdministrator(args, "to uninstall");
+
 if (TrayApp.SignalRunningInstance())
     return 0;
 
 if (!Environment.IsPrivilegedProcess)
-    return Elevation.RelaunchAsAdministrator();
+    return Elevation.RelaunchAsAdministrator(args, "to clean memory");
 
 using var singleInstance = new Mutex(true, singleInstanceMutex, out var isFirstInstance);
 return isFirstInstance ? TrayApp.Run() : TrayApp.SignalStartingInstance();
