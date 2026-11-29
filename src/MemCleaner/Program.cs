@@ -1,4 +1,8 @@
 using MemCleaner;
+using MemCleaner.Reporting;
+using MemCleaner.Setup;
+using MemCleaner.Tray;
+using MemCleaner.Tray.UI;
 
 const string singleInstanceMutex = @"Local\MemCleaner.SingleInstance";
 
@@ -15,7 +19,7 @@ if (args is [Uninstaller.Switch])
         ? Uninstaller.Run()
         : Elevation.RelaunchAsAdministrator(args, "to uninstall");
 
-if (TrayApp.SignalRunningInstance())
+if (RunningInstance.SignalClean())
     return 0;
 
 if (!Environment.IsPrivilegedProcess)
