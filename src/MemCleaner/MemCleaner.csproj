@@ -1,20 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
-        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <ApplicationIcon>app.ico</ApplicationIcon>
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <Authors>Rube200</Authors>
         <CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
         <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
         <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
-        <InvariantGlobalization>true</InvariantGlobalization>
-        <Nullable>enable</Nullable>
         <OptimizationPreference>Size</OptimizationPreference>
         <OutputType>WinExe</OutputType>
-        <PlatformTarget>x64</PlatformTarget>
         <PublishAot>true</PublishAot>
-        <TargetFramework>net11.0-windows</TargetFramework>
-        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
         <Version Condition="'$(GITHUB_REF_TYPE)' == 'tag'">$(GITHUB_REF_NAME.TrimStart('v'))</Version>
     </PropertyGroup>
 
@@ -23,7 +17,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <EmbeddedResource Include="StartupTask.xml" LogicalName="StartupTask.xml"/>
+        <EmbeddedResource Include="Setup/StartupTask.xml" LogicalName="StartupTask.xml"/>
         <InternalsVisibleTo Include="MemCleaner.Tests"/>
     </ItemGroup>
 </Project>

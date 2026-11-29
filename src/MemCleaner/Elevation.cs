@@ -1,11 +1,11 @@
 using System.ComponentModel;
 using System.Text;
+using MemCleaner.Reporting;
 
 namespace MemCleaner;
 
-internal static unsafe class Elevation
+internal static class Elevation
 {
-    private const string RunAsAdminVerb = "runas";
     private const string CouldNotRestart = "Could not restart as administrator";
 
     public static int RelaunchAsAdministrator(string[] arguments, string purpose)
@@ -16,13 +16,13 @@ internal static unsafe class Elevation
             return 1;
         }
 
-        var error = ShellExecuteOnStaThread(path, CommandLine(arguments));
+        var error = ShellRunAs.Start(path, CommandLine(arguments));
         switch (error)
         {
             case 0:
                 return 0;
             case (int)WIN32_ERROR.ERROR_CANCELLED:
-                ProblemReporter.Report("Not started", $"{TrayApp.AppName} needs administrator rights {purpose}.",
+                ProblemReporter.Report("Not started", $"{App.Name} needs administrator rights {purpose}.",
                     false);
                 break;
             default:
@@ -63,32 +63,5 @@ internal static unsafe class Elevation
     private static bool NeedsQuotes(string argument)
     {
         return argument.Length == 0 || argument.AsSpan().IndexOfAny(" \t\"") >= 0;
-    }
-
-    private static int ShellExecuteOnStaThread(string path, string parameters)
-    {
-        var error = 0;
-        var thread = new Thread(() => error = ShellExecute(path, parameters));
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        return error;
-    }
-
-    private static int ShellExecute(string path, string parameters)
-    {
-        fixed (char* verb = RunAsAdminVerb, file = path, args = parameters)
-        {
-            var info = new SHELLEXECUTEINFOW
-            {
-                cbSize = (uint)sizeof(SHELLEXECUTEINFOW),
-                fMask = PInvoke.SEE_MASK_NOASYNC | PInvoke.SEE_MASK_FLAG_NO_UI,
-                lpVerb = verb,
-                lpFile = file,
-                lpParameters = args,
-                nShow = (int)SHOW_WINDOW_CMD.SW_SHOWNORMAL
-            };
-            return PInvoke.ShellExecuteEx(ref info) ? 0 : Marshal.GetLastPInvokeError();
-        }
     }
 }
