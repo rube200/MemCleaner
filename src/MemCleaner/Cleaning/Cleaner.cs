@@ -1,41 +1,39 @@
 using System.Collections.Generic;
 using System.Diagnostics;
-using MemCleaner.Cleaning.Native;
 
 namespace MemCleaner.Cleaning;
 
-internal static class Cleaner
+internal sealed class Cleaner(IMemory memory, IPrivileges privileges)
 {
-    private static readonly (string Name, Func<string?> Run)[] Steps =
+    private readonly (string Name, Func<string?> Run)[] _steps =
     [
-        ("working sets", Memory.EmptyWorkingSets),
-        ("system cache", Memory.FlushSystemFileCache),
-        ("modified list", Memory.FlushModifiedList),
-        ("standby list", Memory.PurgeStandbyList),
-        ("page combining", Memory.CombinePages),
-        ("registry cache", Memory.FlushRegistryCache)
+        ("working sets", memory.EmptyWorkingSets),
+        ("system cache", memory.FlushSystemFileCache),
+        ("modified list", memory.FlushModifiedList),
+        ("standby list", memory.PurgeStandbyList),
+        ("page combining", memory.CombinePages),
+        ("registry cache", memory.FlushRegistryCache)
     ];
 
-    public static bool EnablePrivileges()
+    public bool EnablePrivileges()
     {
-        return Privileges.Enable(PInvoke.SE_PROF_SINGLE_PROCESS_NAME, PInvoke.SE_INCREASE_QUOTA_NAME);
+        return privileges.Enable(PInvoke.SE_PROF_SINGLE_PROCESS_NAME, PInvoke.SE_INCREASE_QUOTA_NAME);
     }
 
-    public static MemoryStatus? ReadStatus()
+    public MemoryStatus? ReadStatus()
     {
-        return Memory.GetStatus();
+        return memory.GetStatus();
     }
 
-    public static CleanResult Clean()
+    public CleanResult Clean()
     {
         var started = Stopwatch.GetTimestamp();
-        var before = Memory.GetStatus();
-
+        var before = memory.GetStatus();
         var failures = new List<string>();
-        foreach (var (name, run) in Steps)
+        foreach (var (name, run) in _steps)
             if (run() is { } problem)
                 failures.Add($"{name} ({problem})");
 
-        return new CleanResult(before, Memory.GetStatus(), failures, Stopwatch.GetElapsedTime(started));
+        return new CleanResult(before, memory.GetStatus(), failures, Stopwatch.GetElapsedTime(started));
     }
 }

@@ -22,8 +22,12 @@ internal static class NotifyIconText
             return;
         }
 
-        text.AsSpan(0, capacity - 1).CopyTo(buffer);
-        buffer[capacity - 1] = Ellipsis;
-        buffer[capacity] = '\0';
+        var kept = capacity - 1;
+        if (kept > 0 && char.IsHighSurrogate(text[kept - 1]))
+            kept--;
+
+        text.AsSpan(0, kept).CopyTo(buffer);
+        buffer[kept] = Ellipsis;
+        buffer[kept + 1] = '\0';
     }
 }

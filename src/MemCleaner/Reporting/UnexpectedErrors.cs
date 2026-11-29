@@ -1,32 +1,15 @@
 namespace MemCleaner.Reporting;
 
-internal static class UnexpectedErrors
+internal sealed class UnexpectedErrors(ProblemReporter reporter, TimeProvider time)
 {
-    private const long QuietMs = 5 * 60 * 1000;
+    private readonly RepeatFilter _repeats = new(time);
 
-    private static string? _lastKey;
-    private static string? _lastMessage;
-    private static long _lastReportedMs;
-    private static int _heldBack;
-
-    public static void Report(Exception ex)
+    public void Report(Exception ex)
     {
         var key = $"{ex.GetType().FullName}: {ex.Message}";
-        var now = Environment.TickCount64;
-        if (key == _lastKey && now - _lastReportedMs < QuietMs)
-        {
-            _heldBack++;
+        if (!_repeats.ShouldReport(key, ex.Message, out var note))
             return;
-        }
 
-        var note = _heldBack == 0 ? ""
-            : key == _lastKey ? $"\n(It also happened {_heldBack} more times since the last report.)"
-            : $"\n(Before this, \"{_lastMessage}\" happened {_heldBack} more times.)";
-
-        _lastKey = key;
-        _lastMessage = ex.Message;
-        _lastReportedMs = now;
-        _heldBack = 0;
-        ProblemReporter.Report("Unexpected error", ex.Message + note, true, ex + note);
+        reporter.Report("Unexpected error", ex.Message + note, Severity.Error, $"{ex}{note}");
     }
 }

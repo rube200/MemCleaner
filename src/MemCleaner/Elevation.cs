@@ -4,29 +4,28 @@ using MemCleaner.Reporting;
 
 namespace MemCleaner;
 
-internal static class Elevation
+internal sealed class Elevation(IShellRunAs runAs, IEnvironment environment, ProblemReporter reporter)
 {
     private const string CouldNotRestart = "Could not restart as administrator";
 
-    public static int RelaunchAsAdministrator(string[] arguments, string purpose)
+    public int RelaunchAsAdministrator(string[] arguments, string purpose)
     {
-        if (Environment.ProcessPath is not { } path)
+        if (environment.ProcessPath is not { } path)
         {
-            ProblemReporter.Report(CouldNotRestart, "Could not find the path of this executable.", true);
+            reporter.Report(CouldNotRestart, "Could not find the path of this executable.", Severity.Error);
             return 1;
         }
 
-        var error = ShellRunAs.Start(path, CommandLine(arguments));
+        var error = runAs.Start(path, CommandLine(arguments));
         switch (error)
         {
             case 0:
                 return 0;
             case (int)WIN32_ERROR.ERROR_CANCELLED:
-                ProblemReporter.Report("Not started", $"{App.Name} needs administrator rights {purpose}.",
-                    false);
+                reporter.Report("Not started", $"{App.Name} needs administrator rights {purpose}.", Severity.Warning);
                 break;
             default:
-                ProblemReporter.Report(CouldNotRestart, new Win32Exception(error).Message, true);
+                reporter.Report(CouldNotRestart, new Win32Exception(error).Message, Severity.Error);
                 break;
         }
 

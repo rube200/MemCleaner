@@ -1,17 +1,17 @@
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
+using MemCleaner.Platform.Native;
 using MemCleaner.Reporting;
 
 namespace MemCleaner.Tray.UI;
 
-internal static unsafe class TrayWindow
+internal sealed class TrayWindow(TrayIcon icon, ProblemReporter reporter, UnexpectedErrors unexpectedErrors)
+    : ITrayWindow
 {
-    public const string HotkeyName = "Ctrl+Alt+M";
-
+    private const string HotkeyName = "Ctrl+Alt+M";
     private const string TaskbarCreatedMessage = "TaskbarCreated";
 
-    private const uint CleanDone = PInvoke.WM_APP + 2;
     private const uint KeySelect = PInvoke.NIN_SELECT | PInvoke.NINF_KEY;
     private const nint LowWordMask = 0xFFFF;
     private const int HighWordShift = 16;
@@ -24,19 +24,22 @@ internal static unsafe class TrayWindow
     private const HOT_KEY_MODIFIERS HotkeyModifiers = HOT_KEY_MODIFIERS.MOD_CONTROL | HOT_KEY_MODIFIERS.MOD_ALT;
     private const uint HotkeyKey = 'M';
 
-    private static HWND _hwnd;
-    private static uint _taskbarCreated;
-    private static bool _sessionNotifications;
+    private static TrayWindow? _current;
 
-    public static bool HotkeyRegistered { get; private set; }
+    private readonly UnexpectedErrors _unexpectedErrors = unexpectedErrors;
+    private bool _hotkeyRegistered;
 
-    public static event Action? CleanRequested;
-    public static event Action? RefreshRequested;
-    public static event Action? CleanFinished;
-    public static event Action<int, int>? MenuRequested;
+    private HWND _hwnd;
+    private ITrayWindowListener? _listener;
+    private bool _sessionNotifications;
+    private uint _taskbarCreated;
 
-    public static string? Create()
+    public string? RegisteredHotkey => _hotkeyRegistered ? HotkeyName : null;
+
+    public unsafe string? Create(ITrayWindowListener listener)
     {
+        _current = this;
+        _listener = listener;
         HINSTANCE instance = PInvoke.GetModuleHandle(default(PCWSTR));
         fixed (char* className = RunningInstance.WindowClass)
         {
@@ -60,23 +63,23 @@ internal static unsafe class TrayWindow
         if (_hwnd.IsNull)
             return $"Could not create the tray window (error {Marshal.GetLastPInvokeError()}).";
 
-        TrayIcon.Attach(_hwnd);
+        icon.Attach(_hwnd);
         return null;
     }
 
-    public static List<string> Start()
+    public List<string> Start()
     {
         var warnings = new List<string>();
 
         _taskbarCreated = PInvoke.RegisterWindowMessage(TaskbarCreatedMessage);
-        if ((AllowMessage(_taskbarCreated) ?? AllowMessage(TrayIcon.CallbackMessage) ??
-                AllowMessage(RunningInstance.CleanMessage)) is { } filterError)
+        if ((AllowMessage(_taskbarCreated) ?? AllowMessage(WindowMessages.TrayIconCallback) ??
+                AllowMessage(WindowMessages.RemoteClean)) is { } filterError)
             warnings.Add(
                 $"Windows refused tray messages (error {filterError}); tray clicks and relaunch-to-clean may not work.");
 
-        HotkeyRegistered =
+        _hotkeyRegistered =
             PInvoke.RegisterHotKey(_hwnd, HotkeyId, HotkeyModifiers | HOT_KEY_MODIFIERS.MOD_NOREPEAT, HotkeyKey);
-        if (!HotkeyRegistered)
+        if (!_hotkeyRegistered)
             warnings.Add($"{HotkeyName} is used by another app.");
 
         if (StartRefreshTimer() is { } timerProblem)
@@ -86,7 +89,7 @@ internal static unsafe class TrayWindow
         return warnings;
     }
 
-    public static void RunMessageLoop()
+    public void RunMessageLoop()
     {
         while (PInvoke.GetMessage(out var msg, default, 0, 0) > 0)
         {
@@ -95,31 +98,38 @@ internal static unsafe class TrayWindow
         }
     }
 
-    public static MenuCommand ShowMenu(int x, int y, bool cleaning, bool startWithWindows)
+    public MenuCommand ShowMenu(int x, int y, bool cleaning, bool startWithWindows)
     {
         return TrayMenu.Show(_hwnd, x, y, cleaning, startWithWindows);
     }
 
-    public static bool PostCleanDone()
+    public bool PostCleanDone()
     {
-        if (PInvoke.PostMessage(_hwnd, CleanDone, default, default))
+        if (PInvoke.PostMessage(_hwnd, WindowMessages.CleanDone, default, default))
             return true;
 
         var error = Marshal.GetLastPInvokeError();
         if (PInvoke.IsWindow(_hwnd))
-            ProblemReporter.ReportWithoutTray("Memory clean finished",
-                $"The result could not be shown (error {error}).", false);
+            reporter.ReportWithoutTray("Memory clean finished", $"The result could not be shown (error {error}).",
+                Severity.Warning);
         return false;
     }
 
-    public static void Close()
+    public void Close()
     {
         if (!PInvoke.DestroyWindow(_hwnd))
-            ProblemReporter.Report("Could not exit",
-                $"Closing the tray window failed (error {Marshal.GetLastPInvokeError()}).", true);
+            reporter.Report("Could not exit",
+                $"Closing the tray window failed (error {Marshal.GetLastPInvokeError()}).", Severity.Error);
     }
 
-    private static string? StartRefreshTimer()
+    private int? AllowMessage(uint message)
+    {
+        return PInvoke.ChangeWindowMessageFilterEx(_hwnd, message, WINDOW_MESSAGE_FILTER_ACTION.MSGFLT_ALLOW)
+            ? null
+            : Marshal.GetLastPInvokeError();
+    }
+
+    private unsafe string? StartRefreshTimer()
     {
         if (PInvoke.SetCoalescableTimer(_hwnd, RefreshTimer, RefreshIntervalMs, null, RefreshToleranceMs) != 0)
             return null;
@@ -128,62 +138,61 @@ internal static unsafe class TrayWindow
                "the tray icon won't update.";
     }
 
-    private static int? AllowMessage(uint message)
-    {
-        return PInvoke.ChangeWindowMessageFilterEx(_hwnd, message, WINDOW_MESSAGE_FILTER_ACTION.MSGFLT_ALLOW)
-            ? null
-            : Marshal.GetLastPInvokeError();
-    }
-
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static LRESULT WndProc(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
     {
+        if (_current is not { } window)
+            return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
+
         try
         {
-            if (HandleMessage(msg, wParam, lParam))
+            if (window.HandleMessage(msg, wParam, lParam))
                 return default;
         }
         catch (Exception ex)
         {
-            UnexpectedErrors.Report(ex);
+            window._unexpectedErrors.Report(ex);
         }
 
         return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
     }
 
-    private static bool HandleMessage(uint msg, WPARAM wParam, LPARAM lParam)
+    private bool HandleMessage(uint msg, WPARAM wParam, LPARAM lParam)
     {
         switch (msg)
         {
-            case TrayIcon.CallbackMessage:
+            case WindowMessages.TrayIconCallback:
                 OnTrayEvent(wParam, lParam);
                 return true;
 
             case PInvoke.WM_DPICHANGED:
             case PInvoke.WM_DISPLAYCHANGE:
             case PInvoke.WM_SETTINGCHANGE:
-                TrayIcon.InvalidatePicture();
-                RefreshRequested?.Invoke();
+                icon.InvalidatePicture();
+                _listener?.OnRefreshRequested();
                 return false;
 
             case PInvoke.WM_HOTKEY:
-            case RunningInstance.CleanMessage:
-                CleanRequested?.Invoke();
+                _listener?.OnCleanRequested();
+                return true;
+
+            case WindowMessages.RemoteClean:
+                _listener?.OnRemoteCleanRequested();
                 return true;
 
             case PInvoke.WM_TIMER:
-                RefreshRequested?.Invoke();
+                _listener?.OnRefreshRequested();
                 return true;
 
             case PInvoke.WM_WTSSESSION_CHANGE:
                 OnSessionChange((uint)wParam.Value);
                 return true;
 
-            case CleanDone:
-                CleanFinished?.Invoke();
+            case WindowMessages.CleanDone:
+                _listener?.OnCleanFinished();
                 return true;
 
-            case RunningInstance.ExitMessage:
+            case WindowMessages.RemoteExit:
                 Close();
                 return true;
 
@@ -192,35 +201,35 @@ internal static unsafe class TrayWindow
                 return true;
         }
 
-        if (msg != _taskbarCreated || msg == 0)
+        if (_taskbarCreated == 0 || msg != _taskbarCreated)
             return false;
 
-        TrayIcon.ExplorerRestarted();
-        RefreshRequested?.Invoke();
+        icon.ExplorerRestarted();
+        _listener?.OnRefreshRequested();
         return true;
     }
 
-    private static void OnTrayEvent(WPARAM wParam, LPARAM lParam)
+    private void OnTrayEvent(WPARAM wParam, LPARAM lParam)
     {
         switch ((uint)(lParam.Value & LowWordMask))
         {
-            case PInvoke.NIN_SELECT or KeySelect when TrayIcon.ModernCallbacks:
-            case PInvoke.WM_LBUTTONUP when !TrayIcon.ModernCallbacks:
-                CleanRequested?.Invoke();
+            case PInvoke.NIN_SELECT or KeySelect when icon.ModernCallbacks:
+            case PInvoke.WM_LBUTTONUP when !icon.ModernCallbacks:
+                _listener?.OnCleanRequested();
                 break;
-            case PInvoke.WM_CONTEXTMENU when TrayIcon.ModernCallbacks:
+            case PInvoke.WM_CONTEXTMENU when icon.ModernCallbacks:
             {
                 var anchor = unchecked((uint)wParam.Value);
-                MenuRequested?.Invoke(unchecked((short)anchor), unchecked((short)(anchor >> HighWordShift)));
+                _listener?.OnMenuRequested(unchecked((short)anchor), unchecked((short)(anchor >> HighWordShift)));
                 break;
             }
-            case PInvoke.WM_RBUTTONUP when !TrayIcon.ModernCallbacks && PInvoke.GetCursorPos(out var cursor):
-                MenuRequested?.Invoke(cursor.X, cursor.Y);
+            case PInvoke.WM_RBUTTONUP when !icon.ModernCallbacks && PInvoke.GetCursorPos(out var cursor):
+                _listener?.OnMenuRequested(cursor.X, cursor.Y);
                 break;
         }
     }
 
-    private static void OnSessionChange(uint change)
+    private void OnSessionChange(uint change)
     {
         switch (change)
         {
@@ -228,20 +237,20 @@ internal static unsafe class TrayWindow
                 _ = PInvoke.KillTimer(_hwnd, RefreshTimer);
                 break;
             case PInvoke.WTS_SESSION_UNLOCK:
-                RefreshRequested?.Invoke();
+                _listener?.OnRefreshRequested();
                 if (StartRefreshTimer() is { } timerProblem)
-                    ProblemReporter.Report(App.Name, timerProblem, false);
+                    reporter.Report(App.Name, timerProblem, Severity.Warning);
                 break;
         }
     }
 
-    private static void OnDestroy()
+    private void OnDestroy()
     {
-        if (HotkeyRegistered)
+        if (_hotkeyRegistered)
             _ = PInvoke.UnregisterHotKey(_hwnd, HotkeyId);
         if (_sessionNotifications)
             _ = PInvoke.WTSUnRegisterSessionNotification(_hwnd);
-        TrayIcon.Remove();
+        icon.Remove();
         IconRenderer.Release();
         PInvoke.PostQuitMessage(0);
     }

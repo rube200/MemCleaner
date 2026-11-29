@@ -1,59 +1,59 @@
 using System.IO;
 using System.Linq;
 using System.Security;
-using MemCleaner.Setup.Native;
 
 namespace MemCleaner.Setup;
 
-internal static class StartupTask
+internal sealed class StartupTask(IScheduledTasks tasks, IEnvironment environment)
 {
     private const string DefinitionResource = "StartupTask.xml";
     private const string UserIdPlaceholder = "{UserId}";
     private const string CommandPlaceholder = "{Command}";
 
-    private static readonly string
-        TaskName = $"{App.Name} ({Environment.UserDomainName}-{Environment.UserName})";
-
     private static readonly Environment.SpecialFolder[] ProtectedFolders =
         [Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86];
 
-    private static string UserId => $@"{Environment.UserDomainName}\{Environment.UserName}";
+    private string TaskName => $"{App.Name} ({environment.UserDomainName}-{environment.UserName})";
 
-    public static (bool Enabled, string? Warning) CheckAtStartup()
+    private string UserId => $@"{environment.UserDomainName}\{environment.UserName}";
+
+    public (bool Enabled, string? Warning) SyncAtStartup()
     {
-        using var folder = TaskFolder.OpenRoot(TaskName);
-        if (!folder.TryReadCommand(out var registeredCommand))
+        if (!tasks.TryReadCommand(TaskName, out var registeredCommand))
             return (false, null);
 
         var command = CurrentCommand();
-        if (registeredCommand is null || string.Equals(registeredCommand, command, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(registeredCommand, command, StringComparison.OrdinalIgnoreCase))
             return (true, null);
 
         if (UnsafeLocationReason(command) is { } reason)
-            return (true, $"Start with Windows still starts {App.Name} from {registeredCommand}. {reason}");
+        {
+            var current = registeredCommand is null
+                ? $"Start with Windows doesn't start {App.Name}."
+                : $"Start with Windows still starts {App.Name} from {registeredCommand}.";
+            return (true, $"{current} {reason}");
+        }
 
-        folder.Register(Definition(command));
+        tasks.Register(TaskName, Definition(command));
         return (true, null);
     }
 
-    public static string? Enable()
+    public string? Enable()
     {
         var command = CurrentCommand();
         if (UnsafeLocationReason(command) is { } reason)
             return reason;
 
-        using var folder = TaskFolder.OpenRoot(TaskName);
-        folder.Register(Definition(command));
+        tasks.Register(TaskName, Definition(command));
         return null;
     }
 
-    public static bool Disable()
+    public bool Disable()
     {
-        using var folder = TaskFolder.OpenRoot(TaskName);
-        return folder.Delete();
+        return tasks.Delete(TaskName);
     }
 
-    private static string Definition(string command)
+    public string Definition(string command)
     {
         using var stream = typeof(StartupTask).Assembly.GetManifestResourceStream(DefinitionResource)
                            ?? throw new InvalidOperationException($"{DefinitionResource} is missing from the build.");
@@ -63,18 +63,26 @@ internal static class StartupTask
             .Replace(CommandPlaceholder, SecurityElement.Escape(command));
     }
 
-    private static string CurrentCommand()
+    public static bool IsInside(string path, string folder)
     {
-        return Environment.ProcessPath ??
+        if (folder.Length == 0)
+            return false;
+
+        var root = Path.GetFullPath(folder);
+        if (!Path.EndsInDirectorySeparator(root))
+            root += Path.DirectorySeparatorChar;
+        return Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string CurrentCommand()
+    {
+        return environment.ProcessPath ??
                throw new InvalidOperationException("Could not find the path of this executable.");
     }
 
-    private static string? UnsafeLocationReason(string command)
+    private string? UnsafeLocationReason(string command)
     {
-        var path = Path.GetFullPath(command);
-        return ProtectedFolders.Select(folder => Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(folder)) +
-                                                 Path.DirectorySeparatorChar).Any(root =>
-            root.Length > 1 && path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        return ProtectedFolders.Any(folder => IsInside(command, environment.GetFolderPath(folder)))
             ? null
             : $"It runs as administrator at logon, so move {App.Name} to Program Files first.";
     }

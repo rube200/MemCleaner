@@ -2,16 +2,15 @@ using Windows.Win32.Graphics.Gdi;
 
 namespace MemCleaner.Tray.UI;
 
-internal static unsafe class IconRenderer
+internal static class IconRenderer
 {
-    public const int UnknownPercent = -1;
-
     private const string UnknownText = "?";
     private const uint Gray = 0xFF616161;
     private const uint Green = 0xFF2E7D32;
     private const uint Amber = 0xFFC77700;
     private const uint Red = 0xFFC62828;
     private const uint TextColor = 0x00FFFFFF;
+    private const uint InvalidColor = 0xFFFFFFFF;
     private const uint OpaqueAlpha = 0xFF000000;
     private const int AlphaShift = 24;
 
@@ -27,7 +26,7 @@ internal static unsafe class IconRenderer
     private const int CornerRadiusDivisor = 5;
     private const int MinCornerRadius = 2;
     private const int MaskRowAlignmentBits = 16;
-    private const int MaskRowAlignmentBytes = 2;
+    private const int MaskRowAlignmentBytes = MaskRowAlignmentBits / 8;
 
     private const DRAW_TEXT_FORMAT TextFormat =
         DRAW_TEXT_FORMAT.DT_CENTER | DRAW_TEXT_FORMAT.DT_VCENTER | DRAW_TEXT_FORMAT.DT_SINGLELINE |
@@ -39,22 +38,27 @@ internal static unsafe class IconRenderer
     private static HDC _dc;
     private static HBITMAP _color;
     private static HBITMAP _mask;
-    private static void* _bits;
+    private static unsafe void* _bits;
     private static int _canvasSize;
 
-    public static HICON Create(int percent, HWND window)
+    public static unsafe HICON Create(int? percent, HWND window)
     {
         var size = IconSize(window);
         if (!EnsureCanvas(size))
             return default;
 
-        var pixels = new Span<uint>(_bits, size * size);
         var oldBitmap = PInvoke.SelectObject(_dc, _color);
-        DrawPercent(_dc, pixels, size, percent);
+        if (oldBitmap.IsNull)
+            return default;
+
+        var pixels = new Span<uint>(_bits, size * size);
+        var drawn = DrawPercent(_dc, pixels, size, percent);
+        _ = PInvoke.SelectObject(_dc, oldBitmap);
+        if (!drawn)
+            return default;
+
         MakeOpaque(pixels);
         RoundCorners(pixels, size, CornerRadius(size));
-        PInvoke.SelectObject(_dc, oldBitmap);
-
         var info = new ICONINFO { fIcon = true, hbmMask = _mask, hbmColor = _color };
         return PInvoke.CreateIconIndirect(&info);
     }
@@ -68,7 +72,13 @@ internal static unsafe class IconRenderer
         _font = default;
     }
 
-    private static bool EnsureCanvas(int size)
+    private static int IconSize(HWND window)
+    {
+        var size = PInvoke.GetSystemMetricsForDpi(SYSTEM_METRICS_INDEX.SM_CXSMICON, PInvoke.GetDpiForWindow(window));
+        return size > 0 ? size : FallbackSize;
+    }
+
+    private static unsafe bool EnsureCanvas(int size)
     {
         if (size == _canvasSize)
             return true;
@@ -88,7 +98,7 @@ internal static unsafe class IconRenderer
         return true;
     }
 
-    private static void ReleaseCanvas()
+    private static unsafe void ReleaseCanvas()
     {
         _ = PInvoke.DeleteObject(_color);
         _ = PInvoke.DeleteObject(_mask);
@@ -98,13 +108,7 @@ internal static unsafe class IconRenderer
         _canvasSize = 0;
     }
 
-    private static int IconSize(HWND window)
-    {
-        var size = PInvoke.GetSystemMetricsForDpi(SYSTEM_METRICS_INDEX.SM_CXSMICON, PInvoke.GetDpiForWindow(window));
-        return size > 0 ? size : FallbackSize;
-    }
-
-    private static HBITMAP CreateColorBitmap(HDC dc, int size, out void* pixels)
+    private static unsafe HBITMAP CreateColorBitmap(HDC dc, int size, out void* pixels)
     {
         var bitmapInfo = new BITMAPINFO
         {
@@ -125,7 +129,7 @@ internal static unsafe class IconRenderer
         return bitmap;
     }
 
-    private static HBITMAP CreateOpaqueMask(int size)
+    private static unsafe HBITMAP CreateOpaqueMask(int size)
     {
         Span<byte> maskBits =
             stackalloc byte[(size + MaskRowAlignmentBits - 1) / MaskRowAlignmentBits * MaskRowAlignmentBytes * size];
@@ -135,36 +139,32 @@ internal static unsafe class IconRenderer
         }
     }
 
-    private static void DrawPercent(HDC dc, Span<uint> pixels, int size, int percent)
+    private static bool DrawPercent(HDC dc, Span<uint> pixels, int size, int? percent)
     {
-        var background = BackgroundColor(percent);
-        var text = percent == UnknownPercent ? UnknownText : percent.ToString();
+        var text = percent?.ToString() ?? UnknownText;
         var oldFont = PInvoke.SelectObject(dc, Font(FontHeight(size, text)));
-        _ = PInvoke.SetBkMode(dc, BACKGROUND_MODE.TRANSPARENT);
-        _ = PInvoke.SetTextColor(dc, (COLORREF)TextColor);
+        if (oldFont.IsNull)
+            return false;
 
-        var area = new RECT { right = size, bottom = size };
-        DrawText(dc, pixels, background, text, area);
-        if (InkBounds(pixels, size) is { } ink)
-        {
-            var (shiftX, shiftY) = CenteringShift(ink, size);
-            if (shiftX != 0 || shiftY != 0)
-                DrawText(dc, pixels, background, text,
-                    new RECT { left = shiftX, top = shiftY, right = size + shiftX, bottom = size + shiftY });
-        }
-
-        PInvoke.SelectObject(dc, oldFont);
+        var drawn = PInvoke.SetBkMode(dc, BACKGROUND_MODE.TRANSPARENT) != 0 &&
+                    PInvoke.SetTextColor(dc, (COLORREF)TextColor).Value != InvalidColor &&
+                    DrawCentered(dc, pixels, size, BackgroundColor(percent), text);
+        _ = PInvoke.SelectObject(dc, oldFont);
+        return drawn;
     }
 
-    private static uint BackgroundColor(int percent)
+    private static bool DrawCentered(HDC dc, Span<uint> pixels, int size, uint background, string text)
     {
-        return percent switch
-        {
-            UnknownPercent => Gray,
-            < AmberFromPercent => Green,
-            < RedFromPercent => Amber,
-            _ => Red
-        };
+        if (!DrawText(dc, pixels, background, text, new RECT { right = size, bottom = size }))
+            return false;
+
+        if (InkBounds(pixels, size) is not { } ink)
+            return true;
+
+        var (shiftX, shiftY) = CenteringShift(ink, size);
+        return (shiftX == 0 && shiftY == 0) ||
+               DrawText(dc, pixels, background, text,
+                   new RECT { left = shiftX, top = shiftY, right = size + shiftX, bottom = size + shiftY });
     }
 
     private static int FontHeight(int size, string text)
@@ -187,7 +187,7 @@ internal static unsafe class IconRenderer
         return _font;
     }
 
-    private static HFONT CreateFont(int height)
+    private static unsafe HFONT CreateFont(int height)
     {
         fixed (char* face = FontFace)
         {
@@ -197,15 +197,24 @@ internal static unsafe class IconRenderer
         }
     }
 
-    private static void DrawText(HDC dc, Span<uint> pixels, uint background, string text, RECT area)
+    private static uint BackgroundColor(int? percent)
+    {
+        return percent switch
+        {
+            null => Gray,
+            < AmberFromPercent => Green,
+            < RedFromPercent => Amber,
+            _ => Red
+        };
+    }
+
+    private static unsafe bool DrawText(HDC dc, Span<uint> pixels, uint background, string text, RECT area)
     {
         pixels.Fill(background);
         fixed (char* chars = text)
         {
-            _ = PInvoke.DrawText(dc, chars, -1, &area, TextFormat);
+            return PInvoke.DrawText(dc, chars, -1, &area, TextFormat) != 0 && PInvoke.GdiFlush();
         }
-
-        _ = PInvoke.GdiFlush();
     }
 
     private static RECT? InkBounds(ReadOnlySpan<uint> pixels, int size)

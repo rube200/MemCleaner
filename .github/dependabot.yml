@@ -11,7 +11,9 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: nuget
-    directories: [/src/MemCleaner, /tests/MemCleaner.Tests]
+    directories:
+    - '/src/*'
+    - '/tests/*'
     schedule:
       interval: weekly
     commit-message:

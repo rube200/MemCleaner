@@ -1,6 +1,6 @@
 namespace MemCleaner.Reporting.UI;
 
-internal static unsafe class StandaloneNotification
+internal sealed class StandaloneNotification : INotifier
 {
     private const uint IconId = 1;
     private const uint FallbackDisplaySeconds = 5;
@@ -8,20 +8,21 @@ internal static unsafe class StandaloneNotification
     private const int MillisecondsPerSecond = 1000;
     private const int DisplayMarginMs = 1000;
 
-    public static void Show(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags)
+    public void Show(Notification notification)
     {
-        var (icon, boxStyle) = flags switch
+        var (icon, boxStyle) = notification.Flags switch
         {
             NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR => (PInvoke.IDI_ERROR, MESSAGEBOX_STYLE.MB_ICONERROR),
             NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING => (PInvoke.IDI_WARNING, MESSAGEBOX_STYLE.MB_ICONWARNING),
             _ => (PInvoke.IDI_INFORMATION, MESSAGEBOX_STYLE.MB_ICONINFORMATION)
         };
 
-        if (!TryShowBalloon(title, text, flags, icon))
-            _ = PInvoke.MessageBox(default, text, title, boxStyle | MESSAGEBOX_STYLE.MB_SETFOREGROUND);
+        if (!TryShowBalloon(notification, icon))
+            _ = PInvoke.MessageBox(default, notification.Text, notification.Title,
+                boxStyle | MESSAGEBOX_STYLE.MB_SETFOREGROUND);
     }
 
-    private static bool TryShowBalloon(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags, PCWSTR icon)
+    private static unsafe bool TryShowBalloon(Notification notification, PCWSTR icon)
     {
         var hwnd = PInvoke.CreateWindowEx(0, PInvoke.WC_STATIC, App.Name, 0, 0, 0, 0, 0, HWND.HWND_MESSAGE, null,
             null, null);
@@ -40,7 +41,7 @@ internal static unsafe class StandaloneNotification
                 hIcon = PInvoke.LoadIcon(default, icon)
             };
             NotifyIconText.Set(data.szTip.AsSpan(), App.Name);
-            NotifyIconText.SetBalloon(ref data, title, text, flags);
+            NotifyIconText.SetBalloon(ref data, notification.Title, notification.Text, notification.Flags);
 
             if (!PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data))
                 return false;
@@ -55,7 +56,7 @@ internal static unsafe class StandaloneNotification
         }
     }
 
-    private static int DisplayMilliseconds()
+    private static unsafe int DisplayMilliseconds()
     {
         uint seconds;
         if (!PInvoke.SystemParametersInfo(SYSTEM_PARAMETERS_INFO_ACTION.SPI_GETMESSAGEDURATION, 0, &seconds, 0))

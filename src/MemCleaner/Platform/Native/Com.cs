@@ -1,10 +1,10 @@
 using Windows.Win32.System.Com;
 
-namespace MemCleaner.Platform;
+namespace MemCleaner.Platform.Native;
 
-internal static class Com
+internal sealed class Com : ICom
 {
-    public static HRESULT Initialize()
+    public HRESULT Initialize()
     {
         return PInvoke.CoInitializeEx(COINIT.COINIT_MULTITHREADED);
     }

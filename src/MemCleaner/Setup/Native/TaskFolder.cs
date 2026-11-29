@@ -1,4 +1,5 @@
 using Windows.Win32.System.TaskScheduler;
+using MemCleaner.Platform.Native;
 
 namespace MemCleaner.Setup.Native;
 

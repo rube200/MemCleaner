@@ -1,6 +1,6 @@
 namespace MemCleaner.Cleaning.Native;
 
-internal static unsafe partial class NtDll
+internal static partial class NtDll
 {
     public const int SystemMemoryListInformation = 80;
     public const int SystemCombinePhysicalMemoryInformation = 130;
@@ -11,6 +11,7 @@ internal static unsafe partial class NtDll
     public const int MemoryPurgeStandbyList = 4;
 
     [LibraryImport("ntdll.dll")]
-    public static partial int NtSetSystemInformation(int systemInformationClass, void* systemInformation,
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static unsafe partial int NtSetSystemInformation(int systemInformationClass, void* systemInformation,
         uint systemInformationLength);
 }

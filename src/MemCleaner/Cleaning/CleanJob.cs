@@ -1,45 +1,41 @@
+using System.Threading.Tasks;
+
 namespace MemCleaner.Cleaning;
 
-internal static class CleanJob
+internal sealed class CleanJob(Cleaner cleaner, IBackgroundMode backgroundMode)
 {
-    private static int _running;
-    private static CleanResult? _result;
-    private static Exception? _exception;
+    private Task<CleanResult>? _clean;
 
-    public static bool IsRunning => Volatile.Read(ref _running) == 1;
+    public bool IsRunning => Volatile.Read(ref _clean) is not null;
 
-    public static bool TryStart(Func<bool> notifyDone)
+    public bool TryStart(Func<bool> notifyDone)
     {
-        if (Interlocked.Exchange(ref _running, 1) == 1)
+        var clean = new Task<CleanResult>(Clean, TaskCreationOptions.LongRunning);
+        if (Interlocked.CompareExchange(ref _clean, clean, null) is not null)
             return false;
 
-        new Thread(() => Run(notifyDone)) { IsBackground = true, Name = "Cleaner" }.Start();
+        _ = clean.ContinueWith(_ =>
+        {
+            if (!notifyDone())
+                Interlocked.CompareExchange(ref _clean, null, clean);
+        }, TaskScheduler.Default);
+        clean.Start(TaskScheduler.Default);
         return true;
     }
 
-    public static (CleanResult? Result, Exception? Exception) Finish()
+    public (CleanResult? Result, Exception? Exception) Finish()
     {
-        var result = Volatile.Read(ref _result);
-        var exception = Volatile.Read(ref _exception);
-        Volatile.Write(ref _running, 0);
-        return (result, exception);
+        return Interlocked.Exchange(ref _clean, null) switch
+        {
+            { IsCompletedSuccessfully: true } clean => (clean.Result, null),
+            { Exception: { } failure } => (null, failure.InnerException),
+            _ => (null, null)
+        };
     }
 
-    private static void Run(Func<bool> notifyDone)
+    private CleanResult Clean()
     {
-        BackgroundMode.RunCurrentThreadAtFullSpeed();
-        try
-        {
-            Volatile.Write(ref _result, Cleaner.Clean());
-            Volatile.Write(ref _exception, null);
-        }
-        catch (Exception ex)
-        {
-            Volatile.Write(ref _result, null);
-            Volatile.Write(ref _exception, ex);
-        }
-
-        if (!notifyDone())
-            Volatile.Write(ref _running, 0);
+        backgroundMode.RunCurrentThreadAtFullSpeed();
+        return cleaner.Clean();
     }
 }

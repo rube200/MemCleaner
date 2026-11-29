@@ -16,13 +16,16 @@ internal static class TrayMenu
         if (menu.IsInvalid)
             throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not create the tray menu.");
 
-        _ = PInvoke.AppendMenu(menu, cleaning ? MENU_ITEM_FLAGS.MF_GRAYED : MENU_ITEM_FLAGS.MF_STRING,
-            (nuint)MenuCommand.Clean, cleaning ? "Cleaning…" : "Clean memory");
-        _ = PInvoke.SetMenuDefaultItem(menu, (uint)MenuCommand.Clean, MenuItemByCommand);
-        _ = PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0);
-        _ = PInvoke.AppendMenu(menu, startWithWindows ? MENU_ITEM_FLAGS.MF_CHECKED : MENU_ITEM_FLAGS.MF_STRING,
-            (nuint)MenuCommand.StartWithWindows, "Start with Windows");
-        _ = PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, (nuint)MenuCommand.Exit, "Exit");
+        var built = PInvoke.AppendMenu(menu, cleaning ? MENU_ITEM_FLAGS.MF_GRAYED : MENU_ITEM_FLAGS.MF_STRING,
+                        (nuint)MenuCommand.Clean, cleaning ? "Cleaning…" : "Clean memory") &&
+                    PInvoke.SetMenuDefaultItem(menu, (uint)MenuCommand.Clean, MenuItemByCommand) &&
+                    PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0) &&
+                    PInvoke.AppendMenu(menu,
+                        startWithWindows ? MENU_ITEM_FLAGS.MF_CHECKED : MENU_ITEM_FLAGS.MF_STRING,
+                        (nuint)MenuCommand.StartWithWindows, "Start with Windows") &&
+                    PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, (nuint)MenuCommand.Exit, "Exit");
+        if (!built)
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not build the tray menu.");
 
         _ = PInvoke.SetForegroundWindow(owner);
         int command = PInvoke.TrackPopupMenuEx(menu, (uint)MenuFlags, x, y, owner);

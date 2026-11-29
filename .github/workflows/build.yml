@@ -4,9 +4,11 @@ on:
   push:
     branches: [master]
     tags: ['v?[0-9]+.[0-9]+.[0-9]+']
+    paths-ignore: ['**.md', 'LICENSE']
 
   pull_request:
     branches: [master]
+    paths-ignore: ['**.md', 'LICENSE']
 
   workflow_dispatch:
 
@@ -24,6 +26,8 @@ jobs:
     timeout-minutes: 10
 
     env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      DOTNET_NOLOGO: true
       NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
 
     steps:
@@ -40,11 +44,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.NUGET_PACKAGES }}
-          key: nuget-${{ runner.os }}-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj') }}
+          key: nuget-${{ runner.os }}-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Packages.props', 'global.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
       - name: Test
-        run: dotnet test --project tests/MemCleaner.Tests/MemCleaner.Tests.csproj -c Release
+        run: dotnet test --solution MemCleaner.slnx -c Release
 
       - name: Publish native AOT exe
         run: dotnet publish src/MemCleaner/MemCleaner.csproj -c Release -r win-x64 -o publish
@@ -92,4 +96,4 @@ jobs:
           if [ -n "$tag" ]; then
             notes=$(gh api "repos/$REPO/git/tags/$tag" --jq '.message')
           fi
-          gh release create "$TAG" MemCleaner.exe --repo "$REPO" --title "$TAG" --notes "$notes" --generate-notes
+          gh release create "$TAG" MemCleaner.exe --repo "$REPO" --title "$TAG" --notes "$notes" --generate-notes --verify-tag
