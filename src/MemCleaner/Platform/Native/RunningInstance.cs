@@ -2,26 +2,26 @@ using System.ComponentModel;
 using Windows.Win32.System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-namespace MemCleaner.Platform;
+namespace MemCleaner.Platform.Native;
 
-internal static unsafe class RunningInstance
+internal sealed class RunningInstance : IRunningInstance
 {
     public const string WindowClass = App.Name + "Tray";
-    public const uint CleanMessage = PInvoke.WM_APP + 3;
-    public const uint ExitMessage = PInvoke.WM_APP + 4;
 
-    public static bool SignalClean()
+    public bool SignalClean()
     {
-        return Signal(CleanMessage);
+        return Signal(WindowMessages.RemoteClean);
     }
 
-    public static bool Stop(uint timeoutMs)
+    public bool Stop(uint timeoutMs)
     {
         using var process = Open();
         if (process is null)
             return true;
 
-        _ = Signal(ExitMessage);
+        if (!Signal(WindowMessages.RemoteExit) && !PInvoke.FindWindow(WindowClass).IsNull)
+            return false;
+
         return PInvoke.WaitForSingleObject(process, timeoutMs) == WAIT_EVENT.WAIT_OBJECT_0;
     }
 
@@ -31,7 +31,7 @@ internal static unsafe class RunningInstance
         return !hwnd.IsNull && PInvoke.PostMessage(hwnd, message, default, default);
     }
 
-    private static SafeFileHandle? Open()
+    private static unsafe SafeFileHandle? Open()
     {
         var hwnd = PInvoke.FindWindow(WindowClass);
         uint processId;

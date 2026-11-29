@@ -2,9 +2,9 @@ using Windows.Win32.Security;
 
 namespace MemCleaner.Cleaning.Native;
 
-internal static unsafe class Privileges
+internal sealed class Privileges : IPrivileges
 {
-    public static bool Enable(params ReadOnlySpan<string> names)
+    public unsafe bool Enable(params ReadOnlySpan<string> names)
     {
         HANDLE token;
         if (!PInvoke.OpenProcessToken(PInvoke.GetCurrentProcess(), TOKEN_ACCESS_MASK.TOKEN_ADJUST_PRIVILEGES, &token))
@@ -23,7 +23,7 @@ internal static unsafe class Privileges
         }
     }
 
-    private static bool Enable(HANDLE token, string name)
+    private static unsafe bool Enable(HANDLE token, string name)
     {
         if (!PInvoke.LookupPrivilegeValue(null, name, out var luid))
             return false;

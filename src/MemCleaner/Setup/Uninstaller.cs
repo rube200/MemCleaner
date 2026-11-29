@@ -2,11 +2,16 @@ using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using MemCleaner.Reporting;
-using MemCleaner.Setup.Native;
 
 namespace MemCleaner.Setup;
 
-internal static class Uninstaller
+internal sealed class Uninstaller(
+    ICom com,
+    IRunningInstance runningInstance,
+    StartupTask startupTask,
+    IFileDeletion files,
+    IEnvironment environment,
+    ProblemReporter reporter)
 {
     public const string Switch = "--uninstall";
 
@@ -14,16 +19,16 @@ internal static class Uninstaller
     private const uint ExitTimeoutMs = 5000;
     private const string ParkedExtension = ".deleted";
 
-    public static int Run()
+    public int Run()
     {
-        var comResult = Com.Initialize();
+        var comResult = com.Initialize();
         if (comResult.Failed)
             return Fail($"Could not start COM (error 0x{comResult.Value:X8}).");
 
         bool stopped;
         try
         {
-            stopped = RunningInstance.Stop(ExitTimeoutMs);
+            stopped = runningInstance.Stop(ExitTimeoutMs);
         }
         catch (Win32Exception ex)
         {
@@ -36,7 +41,7 @@ internal static class Uninstaller
         bool removedTask;
         try
         {
-            removedTask = StartupTask.Disable();
+            removedTask = startupTask.Disable();
         }
         catch (Exception ex)
         {
@@ -44,42 +49,32 @@ internal static class Uninstaller
         }
 
         var removed = removedTask ? "Removed the startup task. " : "";
-        var deletion = Environment.ProcessPath is { } exePath
+        var deletion = environment.ProcessPath is { } exePath
             ? RemoveExe(exePath)
             : $"You can delete {App.Name}.exe now.";
-        ProblemReporter.Inform("Uninstalled", removed + deletion);
+        reporter.Inform("Uninstalled", removed + deletion);
         return 0;
     }
 
-    public static string RemoveExe(string exePath)
+    public string RemoveExe(string exePath)
     {
         var folder = Path.GetDirectoryName(exePath);
-        var parked = Path.Combine(Path.GetTempPath(), $"{App.Name}-{Guid.NewGuid():N}{ParkedExtension}");
-        if (!FileDeletion.Move(exePath, parked))
+        var parked = Path.Combine(environment.TempFolder, $"{App.Name}-{Guid.NewGuid():N}{ParkedExtension}");
+        if (!files.Move(exePath, parked))
             return RemoveAtRestart(exePath, IsOwnFolder(folder) ? folder : null);
 
         var message = $"Deleted {Path.GetFileName(exePath)}.";
-        if (IsOwnFolder(folder) && !FileDeletion.RemoveEmptyFolder(folder))
+        if (IsOwnFolder(folder) && !files.RemoveEmptyFolder(folder))
             message += " Its folder was kept because it still has other files in it.";
-        if (!FileDeletion.AtRestart(parked))
+        if (!files.AtRestart(parked))
             message += $" A copy was left at {parked}; you can delete it.";
         return message;
     }
 
-    private static string RemoveAtRestart(string exePath, string? ownFolder)
+    private int Fail(string text)
     {
-        var exeName = Path.GetFileName(exePath);
-        var renamed = exePath + ParkedExtension;
-        if (!FileDeletion.Move(exePath, renamed))
-            return $"You can delete {exeName} now.";
-
-        if (!FileDeletion.AtRestart(renamed))
-            return $"You can delete {Path.GetFileName(renamed)} now.";
-
-        if (ownFolder is not null && !FileDeletion.AtRestart(ownFolder))
-            return $"{exeName} will be deleted when you restart Windows; delete its folder afterwards.";
-
-        return $"{exeName} will be deleted when you restart Windows.";
+        reporter.ReportWithoutTray(FailedTitle, text, Severity.Error);
+        return 1;
     }
 
     private static bool IsOwnFolder([NotNullWhen(true)] string? folder)
@@ -88,9 +83,19 @@ internal static class Uninstaller
                string.Equals(Path.GetFileName(folder), App.Name, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static int Fail(string text)
+    private string RemoveAtRestart(string exePath, string? ownFolder)
     {
-        ProblemReporter.ReportWithoutTray(FailedTitle, text, true);
-        return 1;
+        var exeName = Path.GetFileName(exePath);
+        var renamed = exePath + ParkedExtension;
+        if (!files.Move(exePath, renamed))
+            return $"You can delete {exeName} now.";
+
+        if (!files.AtRestart(renamed))
+            return $"You can delete {Path.GetFileName(renamed)} now.";
+
+        if (ownFolder is not null && !files.AtRestart(ownFolder))
+            return $"{exeName} will be deleted when you restart Windows; delete its folder afterwards.";
+
+        return $"{exeName} will be deleted when you restart Windows.";
     }
 }

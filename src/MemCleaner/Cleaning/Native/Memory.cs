@@ -1,19 +1,20 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using Windows.Win32.System.SystemInformation;
 using SystemInformationClass = Windows.Wdk.System.SystemInformation.SYSTEM_INFORMATION_CLASS;
 
 namespace MemCleaner.Cleaning.Native;
 
-internal static unsafe class Memory
+internal sealed class Memory : IMemory
 {
     private const uint NoCacheLimitFlags = 0;
 
     private static readonly ulong PageSize = (ulong)Environment.SystemPageSize;
     private static readonly nuint FlushFileCache = nuint.MaxValue;
 
-    public static MemoryStatus? GetStatus()
+    public MemoryStatus? GetStatus()
     {
-        var status = new MEMORYSTATUSEX { dwLength = (uint)sizeof(MEMORYSTATUSEX) };
+        var status = new MEMORYSTATUSEX { dwLength = (uint)Unsafe.SizeOf<MEMORYSTATUSEX>() };
         if (!PInvoke.GlobalMemoryStatusEx(ref status))
             return null;
 
@@ -22,46 +23,41 @@ internal static unsafe class Memory
             free);
     }
 
-    public static string? EmptyWorkingSets()
+    public string? EmptyWorkingSets()
     {
         return RunMemoryListCommand(NtDll.MemoryEmptyWorkingSets);
     }
 
-    public static string? FlushSystemFileCache()
+    public string? FlushSystemFileCache()
     {
         return PInvoke.SetSystemFileCacheSize(FlushFileCache, FlushFileCache, NoCacheLimitFlags)
             ? null
-            : Describe(Marshal.GetLastPInvokeError());
+            : DescribeWin32Error(Marshal.GetLastPInvokeError());
     }
 
-    public static string? FlushModifiedList()
+    public string? FlushModifiedList()
     {
         return RunMemoryListCommand(NtDll.MemoryFlushModifiedList);
     }
 
-    public static string? PurgeStandbyList()
+    public string? PurgeStandbyList()
     {
         return RunMemoryListCommand(NtDll.MemoryPurgeStandbyList);
     }
 
-    public static string? CombinePages()
+    public unsafe string? CombinePages()
     {
         var info = new MemoryCombineInformationEx();
         return SetSystemInformation(NtDll.SystemCombinePhysicalMemoryInformation, &info,
             (uint)sizeof(MemoryCombineInformationEx));
     }
 
-    public static string? FlushRegistryCache()
+    public unsafe string? FlushRegistryCache()
     {
         return SetSystemInformation(NtDll.SystemRegistryReconciliationInformation, null, 0);
     }
 
-    private static ulong PagesToBytes(nuint pages)
-    {
-        return pages * PageSize;
-    }
-
-    private static (ulong? Cached, ulong? Modified, ulong? Free) GetPageLists()
+    private static unsafe (ulong? Cached, ulong? Modified, ulong? Free) GetPageLists()
     {
         MemoryListInformation lists;
         var status = Windows.Wdk.PInvoke.NtQuerySystemInformation(
@@ -78,24 +74,31 @@ internal static unsafe class Memory
             PagesToBytes(lists.FreePageCount + lists.ZeroPageCount));
     }
 
-    private static string? RunMemoryListCommand(int command)
+    private static ulong PagesToBytes(nuint pages)
+    {
+        return pages * PageSize;
+    }
+
+    private static unsafe string? RunMemoryListCommand(int command)
     {
         return SetSystemInformation(NtDll.SystemMemoryListInformation, &command, sizeof(int));
     }
 
-    private static string? SetSystemInformation(int informationClass, void* data, uint size)
+    private static unsafe string? SetSystemInformation(int informationClass, void* data, uint size)
     {
         var status = (NTSTATUS)NtDll.NtSetSystemInformation(informationClass, data, size);
-        return status == NTSTATUS.STATUS_SUCCESS ? null : Describe(status);
+        return status == NTSTATUS.STATUS_SUCCESS ? null : DescribeNtStatus(status);
     }
 
-    private static string Describe(NTSTATUS status)
+    private static string DescribeNtStatus(NTSTATUS status)
     {
         var error = PInvoke.RtlNtStatusToDosError(status);
-        return error == (uint)WIN32_ERROR.ERROR_MR_MID_NOT_FOUND ? $"0x{(uint)status:X8}" : Describe((int)error);
+        return error == (uint)WIN32_ERROR.ERROR_MR_MID_NOT_FOUND
+            ? $"0x{(uint)status:X8}"
+            : DescribeWin32Error((int)error);
     }
 
-    private static string Describe(int error)
+    private static string DescribeWin32Error(int error)
     {
         return new Win32Exception(error).Message.TrimEnd('.');
     }

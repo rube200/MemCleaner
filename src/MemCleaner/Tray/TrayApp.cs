@@ -2,85 +2,116 @@ using System.Collections.Generic;
 using MemCleaner.Cleaning;
 using MemCleaner.Reporting;
 using MemCleaner.Setup;
-using MemCleaner.Tray.UI;
 
 namespace MemCleaner.Tray;
 
-internal static class TrayApp
+internal sealed class TrayApp(
+    ITrayWindow window,
+    ITrayIcon icon,
+    Cleaner cleaner,
+    CleanJob cleanJob,
+    StartupTask startupTask,
+    ProblemReporter reporter,
+    IEventLog eventLog,
+    IBackgroundMode backgroundMode,
+    ICom com,
+    TimeProvider time) : ITrayWindowListener
 {
-    private const int SignalAttempts = 20;
-    private const int SignalRetryMs = 100;
+    private static readonly TimeSpan RemoteCleanCooldown = TimeSpan.FromSeconds(10);
 
-    private const long MillisecondsPerMinute = 60_000;
-    private const long MinutesPerHour = 60;
-    private const long MinutesPerDay = 24 * MinutesPerHour;
+    private (long At, ulong? Freed)? _lastClean;
+    private MemoryStatus? _lastStatus;
+    private bool _startWithWindows;
 
-    private static MemoryStatus? _lastStatus;
-    private static bool _startWithWindows;
-    private static (long AtMs, ulong? Freed)? _lastClean;
+    private (TimeSpan Ago, ulong? Freed)? LastClean =>
+        _lastClean is { } clean ? (time.GetElapsedTime(clean.At), clean.Freed) : null;
 
-    private static string ClickHint =>
-        TrayWindow.HotkeyRegistered ? $"\nClick or {TrayWindow.HotkeyName} to clean" : "\nClick to clean";
-
-    public static int SignalStartingInstance()
+    public void OnCleanRequested()
     {
-        for (var attempt = 0; attempt < SignalAttempts; attempt++)
-        {
-            Thread.Sleep(SignalRetryMs);
-            if (RunningInstance.SignalClean())
-                return 0;
-        }
-
-        ProblemReporter.Report("Not cleaned", $"Another {App.Name} is running but didn't respond.", false);
-        return 1;
+        if (cleanJob.TryStart(window.PostCleanDone))
+            Refresh();
     }
 
-    public static int Run()
+    public void OnRemoteCleanRequested()
     {
-        var comResult = Com.Initialize();
-        BackgroundMode.Enter();
+        if (_lastClean is { } lastClean && time.GetElapsedTime(lastClean.At) < RemoteCleanCooldown)
+            return;
 
-        TrayWindow.CleanRequested += StartClean;
-        TrayWindow.RefreshRequested += Refresh;
-        TrayWindow.CleanFinished += OnCleanFinished;
-        TrayWindow.MenuRequested += ShowMenu;
-        if (TrayWindow.Create() is { } problem)
+        OnCleanRequested();
+    }
+
+    public void OnCleanFinished()
+    {
+        var (result, exception) = cleanJob.Finish();
+        if (result is not null)
+            _lastClean = (time.GetTimestamp(), result.TotalFreed);
+        Refresh();
+
+        if (result is null)
+            reporter.Report("Memory clean failed", exception?.Message ?? "Unknown error", Severity.Error,
+                exception?.ToString());
+        else if (result.Failures.Count == 0)
+            icon.Show(new Notification(result.Title, result.Summary, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO));
+        else
+            reporter.Report(result.Title, result.Summary, Severity.Warning);
+    }
+
+    public void OnRefreshRequested()
+    {
+        Refresh();
+    }
+
+    public void OnMenuRequested(int x, int y)
+    {
+        var command = window.ShowMenu(x, y, cleanJob.IsRunning, _startWithWindows);
+        switch (command)
         {
-            ProblemReporter.Report("Could not start", problem, true);
+            case MenuCommand.None:
+                break;
+            case MenuCommand.Clean:
+                OnCleanRequested();
+                break;
+            case MenuCommand.StartWithWindows:
+                ToggleStartWithWindows();
+                break;
+            case MenuCommand.Exit:
+                window.Close();
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown menu command {(int)command}.");
+        }
+    }
+
+    public int Run()
+    {
+        if (window.Create(this) is { } problem)
+        {
+            reporter.Report("Could not start", problem, Severity.Error);
             return 1;
         }
 
-        var warnings = Start(comResult);
+        var warnings = Start();
         if (warnings.Count > 0)
-            ProblemReporter.Report(App.Name, string.Join("\n", warnings), false);
+            reporter.Report(App.Name, string.Join("\n", warnings), Severity.Warning);
 
-        TrayWindow.RunMessageLoop();
+        window.RunMessageLoop();
         return 0;
     }
 
-    public static string TimeAgo(long elapsedMs)
+    private List<string> Start()
     {
-        var minutes = elapsedMs / MillisecondsPerMinute;
-        return minutes switch
-        {
-            < 1 => "just now",
-            < MinutesPerHour => $"{minutes} min ago",
-            < MinutesPerDay => $"{minutes / MinutesPerHour} h {minutes % MinutesPerHour} min ago",
-            _ => $"{minutes / MinutesPerDay} d {minutes % MinutesPerDay / MinutesPerHour} h ago"
-        };
-    }
+        var warnings = window.Start();
+        if (!backgroundMode.Enter())
+            warnings.Add("Could not turn on efficiency mode.");
 
-    private static List<string> Start(HRESULT comResult)
-    {
-        var warnings = TrayWindow.Start();
-        if (!Cleaner.EnablePrivileges())
+        if (!cleaner.EnablePrivileges())
             warnings.Add("Could not enable the privileges needed to clean memory; cleaning may fail.");
 
         Refresh();
-        if (ErrorLog.RegisterEventSource() is { } eventSourceError)
+        if (eventLog.RegisterSource() is { } eventSourceError)
             warnings.Add($"Could not register the Event Log source: {eventSourceError}");
 
-        if (comResult.Failed)
+        if (com.Initialize() is { Failed: true } comResult)
         {
             warnings.Add($"Could not start COM (error 0x{comResult.Value:X8}); Start with Windows won't work.");
             return warnings;
@@ -88,7 +119,7 @@ internal static class TrayApp
 
         try
         {
-            (_startWithWindows, var locationWarning) = StartupTask.CheckAtStartup();
+            (_startWithWindows, var locationWarning) = startupTask.SyncAtStartup();
             if (locationWarning is not null)
                 warnings.Add(locationWarning);
         }
@@ -100,60 +131,24 @@ internal static class TrayApp
         return warnings;
     }
 
-    private static void ShowMenu(int x, int y)
+    private void Refresh()
     {
-        var command = TrayWindow.ShowMenu(x, y, CleanJob.IsRunning, _startWithWindows);
-        switch (command)
-        {
-            case MenuCommand.None:
-                break;
-            case MenuCommand.Clean:
-                StartClean();
-                break;
-            case MenuCommand.StartWithWindows:
-                ToggleStartWithWindows();
-                break;
-            case MenuCommand.Exit:
-                TrayWindow.Close();
-                break;
-            default:
-                throw new InvalidOperationException($"Unknown menu command {(int)command}.");
-        }
+        _lastStatus = cleaner.ReadStatus() ?? _lastStatus;
+        icon.Update(_lastStatus?.UsedPercent,
+            Tooltip.Build(_lastStatus, cleanJob.IsRunning, LastClean, window.RegisteredHotkey));
     }
 
-    private static void StartClean()
-    {
-        if (CleanJob.TryStart(TrayWindow.PostCleanDone))
-            Refresh();
-    }
-
-    private static void OnCleanFinished()
-    {
-        var (result, exception) = CleanJob.Finish();
-        if (result is not null)
-            _lastClean = (Environment.TickCount64, result.TotalFreed);
-        Refresh();
-
-        if (result is null)
-            ProblemReporter.Report("Memory clean failed", exception?.Message ?? "Unknown error", true,
-                exception?.ToString());
-        else if (result.Failures.Count == 0)
-            TrayIcon.ShowBalloon(result.Title, result.Summary, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO);
-        else
-            ProblemReporter.Report(result.Title, result.Summary, false);
-    }
-
-    private static void ToggleStartWithWindows()
+    private void ToggleStartWithWindows()
     {
         try
         {
             if (_startWithWindows)
             {
-                StartupTask.Disable();
+                _ = startupTask.Disable();
             }
-            else if (StartupTask.Enable() is { } locationProblem)
+            else if (startupTask.Enable() is { } locationProblem)
             {
-                ProblemReporter.Report("Can't start with Windows from here", locationProblem, false);
+                reporter.Report("Can't start with Windows from here", locationProblem, Severity.Warning);
                 return;
             }
 
@@ -161,31 +156,7 @@ internal static class TrayApp
         }
         catch (Exception ex)
         {
-            ProblemReporter.Report("Could not change Start with Windows", ex.Message, true, ex.ToString());
+            reporter.Report("Could not change Start with Windows", ex.Message, Severity.Error, ex.ToString());
         }
-    }
-
-    private static void Refresh()
-    {
-        _lastStatus = Cleaner.ReadStatus() ?? _lastStatus;
-        TrayIcon.Update(_lastStatus?.UsedPercent ?? IconRenderer.UnknownPercent, Tooltip(_lastStatus));
-    }
-
-    private static string Tooltip(MemoryStatus? status)
-    {
-        if (CleanJob.IsRunning)
-            return $"{App.Name} — cleaning…";
-
-        var text = status is { } current
-            ? $"RAM {current.UsedPercent}% — {ByteSize.Format(current.Used)} / {ByteSize.Format(current.Total)}"
-            : $"{App.Name} — memory use unavailable";
-        if (status?.Cached is { } cached)
-            text += $"\nCache {ByteSize.Format(cached)}";
-        if (_lastClean is not { } lastClean)
-            return text + ClickHint;
-
-        var freed = lastClean.Freed is { } bytes ? $" (−{ByteSize.Format(bytes)})" : "";
-        text += $"\nLast cleaned {TimeAgo(Environment.TickCount64 - lastClean.AtMs)}{freed}";
-        return text + ClickHint;
     }
 }

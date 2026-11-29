@@ -1,10 +1,10 @@
-namespace MemCleaner.Platform;
+namespace MemCleaner.Platform.Native;
 
-internal static unsafe class ShellRunAs
+internal sealed class ShellRunAs : IShellRunAs
 {
     private const string RunAsAdminVerb = "runas";
 
-    public static int Start(string path, string parameters)
+    public int Start(string path, string parameters)
     {
         var error = 0;
         var thread = new Thread(() => error = ShellExecute(path, parameters));
@@ -14,7 +14,7 @@ internal static unsafe class ShellRunAs
         return error;
     }
 
-    private static int ShellExecute(string path, string parameters)
+    private static unsafe int ShellExecute(string path, string parameters)
     {
         fixed (char* verb = RunAsAdminVerb, file = path, args = parameters)
         {

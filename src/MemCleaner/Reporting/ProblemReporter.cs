@@ -1,45 +1,37 @@
-using MemCleaner.Reporting.UI;
-
 namespace MemCleaner.Reporting;
 
-internal static class ProblemReporter
+internal sealed class ProblemReporter(ErrorLog log, INotifier notifier)
 {
-    private static Action<string, string, NOTIFY_ICON_INFOTIP_FLAGS>? _showInTray;
+    private INotifier? _tray;
 
-    public static void UseTray(Action<string, string, NOTIFY_ICON_INFOTIP_FLAGS>? showBalloon)
+    public void UseTray(INotifier? tray)
     {
-        _showInTray = showBalloon;
+        _tray = tray;
     }
 
-    public static void Report(string title, string message, bool isError, string? details = null)
+    public void Report(string title, string message, Severity severity, string? details = null)
     {
-        message = Logged(title, message, isError, details);
-        var flags = NotificationFlags(isError);
-        if (_showInTray is { } showInTray)
-            showInTray(title, message, flags);
-        else
-            StandaloneNotification.Show(title, message, flags);
+        (_tray ?? notifier).Show(Logged(title, message, severity, details));
     }
 
-    public static void ReportWithoutTray(string title, string message, bool isError, string? details = null)
+    public void ReportWithoutTray(string title, string message, Severity severity, string? details = null)
     {
-        StandaloneNotification.Show(title, Logged(title, message, isError, details), NotificationFlags(isError));
+        notifier.Show(Logged(title, message, severity, details));
     }
 
-    public static void Inform(string title, string message)
+    public void Inform(string title, string message)
     {
-        StandaloneNotification.Show(title, message, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO);
+        notifier.Show(new Notification(title, message, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO));
     }
 
-    private static NOTIFY_ICON_INFOTIP_FLAGS NotificationFlags(bool isError)
+    private Notification Logged(string title, string message, Severity severity, string? details)
     {
-        return isError ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING;
-    }
-
-    private static string Logged(string title, string message, bool isError, string? details)
-    {
-        return ErrorLog.Write(title, details ?? message, isError)
+        var text = log.Write(title, details ?? message, severity)
             ? message
             : $"{message}\n(The error log could not be written either.)";
+        var flags = severity == Severity.Error
+            ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR
+            : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING;
+        return new Notification(title, text, flags);
     }
 }

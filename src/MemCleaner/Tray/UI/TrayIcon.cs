@@ -1,41 +1,24 @@
+using System.Runtime.CompilerServices;
+using MemCleaner.Platform.Native;
 using MemCleaner.Reporting;
 
 namespace MemCleaner.Tray.UI;
 
-internal static unsafe class TrayIcon
+internal sealed class TrayIcon(ProblemReporter reporter) : ITrayIcon
 {
-    public const uint CallbackMessage = PInvoke.WM_APP + 1;
-
     private const uint IconId = 1;
-    private const int NoIconPercent = int.MinValue;
 
-    private static HWND _owner;
-    private static HICON _icon;
-    private static int _iconPercent = NoIconPercent;
-    private static bool _added;
-    private static string? _tooltip;
-    private static (string Title, string Text, NOTIFY_ICON_INFOTIP_FLAGS Flags)? _pendingBalloon;
+    private bool _added;
+    private HICON _icon;
+    private int? _iconPercent;
+    private HWND _owner;
+    private Notification? _pending;
+    private bool _pictureStale = true;
+    private string? _tooltip;
 
-    public static bool ModernCallbacks { get; private set; }
+    public bool ModernCallbacks { get; private set; }
 
-    public static void Attach(HWND owner)
-    {
-        _owner = owner;
-        ProblemReporter.UseTray(ShowBalloon);
-    }
-
-    public static void InvalidatePicture()
-    {
-        _iconPercent = NoIconPercent;
-    }
-
-    public static void ExplorerRestarted()
-    {
-        _added = false;
-        InvalidatePicture();
-    }
-
-    public static void Update(int percent, string tooltip)
+    public void Update(int? percent, string tooltip)
     {
         var pictureChanged = UpdatePicture(percent);
         if (_added && !pictureChanged && tooltip == _tooltip)
@@ -71,44 +54,61 @@ internal static unsafe class TrayIcon
             ModernCallbacks = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_SETVERSION, in data);
         }
 
-        if (_pendingBalloon is not { } pending)
+        if (_pending is not { } pending)
             return;
 
-        _pendingBalloon = null;
-        ShowBalloon(pending.Title, pending.Text, pending.Flags);
+        _pending = null;
+        Show(pending);
     }
 
-    public static void ShowBalloon(string title, string text, NOTIFY_ICON_INFOTIP_FLAGS flags)
+    public void Show(Notification notification)
     {
         if (!_added)
         {
-            _pendingBalloon = (title, text, flags);
+            _pending = notification;
             return;
         }
 
         var data = NewData(NOTIFY_ICON_DATA_FLAGS.NIF_INFO);
-        NotifyIconText.SetBalloon(ref data, title, text, flags);
+        NotifyIconText.SetBalloon(ref data, notification.Title, notification.Text, notification.Flags);
         if (PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data))
             return;
 
         _added = false;
-        _pendingBalloon = (title, text, flags);
+        _pending = notification;
     }
 
-    public static void Remove()
+    public void Attach(HWND owner)
     {
-        ProblemReporter.UseTray(null);
+        _owner = owner;
+        reporter.UseTray(this);
+    }
+
+    public void InvalidatePicture()
+    {
+        _pictureStale = true;
+    }
+
+    public void ExplorerRestarted()
+    {
+        _added = false;
+        InvalidatePicture();
+    }
+
+    public void Remove()
+    {
+        reporter.UseTray(null);
         _ = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, NewData(0));
         _ = PInvoke.DestroyIcon(_icon);
         _icon = default;
-        _iconPercent = NoIconPercent;
+        _pictureStale = true;
         _added = false;
         _owner = default;
     }
 
-    private static bool UpdatePicture(int percent)
+    private bool UpdatePicture(int? percent)
     {
-        if (percent == _iconPercent && !_icon.IsNull)
+        if (!_pictureStale && percent == _iconPercent && !_icon.IsNull)
             return false;
 
         var icon = IconRenderer.Create(percent, _owner);
@@ -119,18 +119,19 @@ internal static unsafe class TrayIcon
             _ = PInvoke.DestroyIcon(_icon);
         _icon = icon;
         _iconPercent = percent;
+        _pictureStale = false;
         return true;
     }
 
-    private static NOTIFYICONDATAW NewData(NOTIFY_ICON_DATA_FLAGS flags)
+    private NOTIFYICONDATAW NewData(NOTIFY_ICON_DATA_FLAGS flags)
     {
         return new NOTIFYICONDATAW
         {
-            cbSize = (uint)sizeof(NOTIFYICONDATAW),
+            cbSize = (uint)Unsafe.SizeOf<NOTIFYICONDATAW>(),
             hWnd = _owner,
             uID = IconId,
             uFlags = flags,
-            uCallbackMessage = CallbackMessage,
+            uCallbackMessage = WindowMessages.TrayIconCallback,
             hIcon = _icon
         };
     }
