@@ -41,4 +41,10 @@ internal sealed class LogFile(string folder) : ILogFile
             return ex.Message;
         }
     }
+
+    public static string DefaultFolder(IEnvironment environment)
+    {
+        var root = environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(root.Length > 0 ? root : environment.TempFolder, App.Name);
+    }
 }

@@ -25,12 +25,11 @@ internal sealed class CleanJob(Cleaner cleaner, IBackgroundMode backgroundMode)
 
     public (CleanResult? Result, Exception? Exception) Finish()
     {
-        return Interlocked.Exchange(ref _clean, null) switch
-        {
-            { IsCompletedSuccessfully: true } clean => (clean.Result, null),
-            { Exception: { } failure } => (null, failure.InnerException),
-            _ => (null, null)
-        };
+        if (Volatile.Read(ref _clean) is not { IsCompleted: true } clean)
+            return (null, null);
+
+        Volatile.Write(ref _clean, null);
+        return clean.Exception is { } failure ? (null, failure.InnerException) : (clean.Result, null);
     }
 
     private CleanResult Clean()

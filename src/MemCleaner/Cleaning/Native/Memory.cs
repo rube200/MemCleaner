@@ -57,6 +57,14 @@ internal sealed class Memory : IMemory
         return SetSystemInformation(NtDll.SystemRegistryReconciliationInformation, null, 0);
     }
 
+    public static string DescribeNtStatus(NTSTATUS status)
+    {
+        var error = PInvoke.RtlNtStatusToDosError(status);
+        return error is (uint)WIN32_ERROR.ERROR_MR_MID_NOT_FOUND or > int.MaxValue
+            ? $"0x{status.Value:X8}"
+            : DescribeWin32Error((int)error);
+    }
+
     private static unsafe (ulong? Cached, ulong? Modified, ulong? Free) GetPageLists()
     {
         MemoryListInformation lists;
@@ -88,14 +96,6 @@ internal sealed class Memory : IMemory
     {
         var status = (NTSTATUS)NtDll.NtSetSystemInformation(informationClass, data, size);
         return status == NTSTATUS.STATUS_SUCCESS ? null : DescribeNtStatus(status);
-    }
-
-    private static string DescribeNtStatus(NTSTATUS status)
-    {
-        var error = PInvoke.RtlNtStatusToDosError(status);
-        return error == (uint)WIN32_ERROR.ERROR_MR_MID_NOT_FOUND
-            ? $"0x{(uint)status:X8}"
-            : DescribeWin32Error((int)error);
     }
 
     private static string DescribeWin32Error(int error)
