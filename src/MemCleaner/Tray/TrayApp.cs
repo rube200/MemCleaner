@@ -42,18 +42,21 @@ internal sealed class TrayApp(
 
     public void OnCleanFinished()
     {
-        var (result, exception) = cleanJob.Finish();
-        if (result is not null)
-            _lastClean = (time.GetTimestamp(), result.TotalFreed);
-        Refresh();
-
-        if (result is null)
-            reporter.Report("Memory clean failed", exception?.Message ?? "Unknown error", Severity.Error,
-                exception?.ToString());
-        else if (result.Failures.Count == 0)
-            icon.Show(new Notification(result.Title, result.Summary, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO));
-        else
-            reporter.Report(result.Title, result.Summary, Severity.Warning);
+        switch (cleanJob.Finish())
+        {
+            case ({ } result, _):
+                _lastClean = (time.GetTimestamp(), result.TotalFreed);
+                Refresh();
+                if (result.Failures.Count == 0)
+                    icon.Show(new Notification(result.Title, result.Summary, NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO));
+                else
+                    reporter.Report(result.Title, result.Summary, Severity.Warning);
+                break;
+            case (_, { } exception):
+                Refresh();
+                reporter.Report("Memory clean failed", exception.Message, Severity.Error, exception.ToString());
+                break;
+        }
     }
 
     public void OnRefreshRequested()
@@ -144,7 +147,9 @@ internal sealed class TrayApp(
         {
             if (_startWithWindows)
             {
-                _ = startupTask.Disable();
+                if (!startupTask.Disable())
+                    reporter.Report("Start with Windows", "It was already turned off outside MemCleaner.",
+                        Severity.Warning);
             }
             else if (startupTask.Enable() is { } locationProblem)
             {

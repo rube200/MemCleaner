@@ -1,0 +1,12 @@
+global using System;
+global using System.Collections.Generic;
+global using MemCleaner.Cleaning;
+global using MemCleaner.Reporting;
+global using static MemCleaner.Tests.ByteUnits;
+global using MemCleaner.Tests.Mocks.Cleaning;
+global using MemCleaner.Tests.Mocks.Launch;
+global using MemCleaner.Tests.Mocks.Platform;
+global using MemCleaner.Tests.Mocks.Reporting;
+global using MemCleaner.Tests.Mocks.Setup;
+global using MemCleaner.Tests.Mocks.Tray;
+global using Xunit;

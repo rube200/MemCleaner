@@ -21,9 +21,9 @@ The tray icon shows the percentage of RAM in use: green below 60%, amber up to 7
 Windows hasn't reported memory use yet. Hover it for used / total memory, the file cache size and when you last
 cleaned.
 
-To clean, click the icon, press **Ctrl+Alt+M**, right-click it → **Clean memory**, or launch the exe again. If
-another app already uses Ctrl+Alt+M, MemCleaner says so when it starts. A notification then shows what was freed,
-for example:
+To clean, click the icon, press **Ctrl+Alt+M**, right-click it → **Clean memory**, or launch the exe again; a
+launch within 10 seconds of the last clean is ignored. If another app already uses Ctrl+Alt+M, MemCleaner says so
+when it starts. A notification then shows what was freed, for example:
 
 > **Freed 4.6 GB in 1.4 s**  
 > RAM 72% → 64%  
@@ -38,8 +38,8 @@ If a step of the clean fails, the notification starts with **Partly cleaned** an
 steps that didn't work.
 
 **Start with Windows** (right-click menu) starts the tray at logon without a UAC prompt. Because it then runs as
-administrator, it only works when the exe is in Program Files, where other programs can't replace it. It needs an
-administrator account: a standard account gets a UAC prompt at every logon instead.
+administrator, it only works when the exe is in Program Files or Program Files (x86), where other programs can't
+replace it. It needs an administrator account: a standard account gets a UAC prompt at every logon instead.
 
 While it sits in the tray it runs in Windows' efficiency mode, and it stops refreshing the icon while the PC is
 locked. To close it, right-click the icon → **Exit**.
@@ -76,14 +76,21 @@ Requires the [.NET 11 SDK](https://dotnet.microsoft.com/download). The native ex
 Run the tests, then build the exe into `publish`:
 
 ```shell
-dotnet test --project tests/MemCleaner.Tests/MemCleaner.Tests.csproj -c Release
+dotnet test --solution MemCleaner.slnx -c Release
 dotnet publish src/MemCleaner/MemCleaner.csproj -c Release -r win-x64 -o publish
 ```
 
-GitHub Actions builds the exe for pushes and pull requests to `master`, and a version tag (`v1.2.3` or `1.2.3`)
-publishes a release. An annotated tag's message (`git tag -a 1.2.3 -m "..."`) becomes the top of the release notes.
-Release exes carry a build attestation, which you can check with
-`gh attestation verify MemCleaner.exe --repo rube200/MemCleaner`.
+Most tests use mocks, but some run against Windows itself: they work in temp folders, open a hidden window, register
+disabled `MemCleaner test …` tasks in Task Scheduler, and clean up after themselves. Tests that would schedule a real
+delete at restart, clean memory or register the Event Log source are skipped when run as administrator. The
+`CompositionRoot` tests run the app's real wiring with only the Windows calls faked, so starting, clicking to clean
+and uninstalling are tested end to end without touching the tray. Exit MemCleaner first if it's running from
+`src\MemCleaner\bin\Release`, or the build can't replace the exe.
+
+GitHub Actions runs the tests and builds the exe for pushes and pull requests to `master`, skipping changes that only
+touch Markdown files or `LICENSE`, and a version tag (`v1.2.3` or `1.2.3`) publishes a release. An annotated tag's
+message (`git tag -a 1.2.3 -m "..."`) becomes the top of the release notes. Release exes carry a build attestation,
+which you can check with `gh attestation verify MemCleaner.exe --repo rube200/MemCleaner`.
 
 ## License
 
