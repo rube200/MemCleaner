@@ -47,6 +47,9 @@ jobs:
           key: nuget-${{ runner.os }}-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Packages.props', 'global.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
+      - name: Check style
+        run: dotnet format MemCleaner.slnx --verify-no-changes --severity warn
+
       - name: Test
         run: dotnet test --solution MemCleaner.slnx -c Release
 

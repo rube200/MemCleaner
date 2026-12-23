@@ -73,9 +73,10 @@ Problems show as a notification and are written to `%LocalAppData%\MemCleaner\er
 Requires the [.NET 11 SDK](https://dotnet.microsoft.com/download). The native exe also needs Visual Studio's
 **Desktop development with C++** workload.
 
-Run the tests, then build the exe into `publish`:
+Check the style, run the tests, then build the exe into `publish`:
 
 ```shell
+dotnet format MemCleaner.slnx --verify-no-changes --severity warn
 dotnet test --solution MemCleaner.slnx -c Release
 dotnet publish src/MemCleaner/MemCleaner.csproj -c Release -r win-x64 -o publish
 ```
@@ -87,10 +88,10 @@ delete at restart, clean memory or register the Event Log source are skipped whe
 and uninstalling are tested end to end without touching the tray. Exit MemCleaner first if it's running from
 `src\MemCleaner\bin\Release`, or the build can't replace the exe.
 
-GitHub Actions runs the tests and builds the exe for pushes and pull requests to `master`, skipping changes that only
-touch Markdown files or `LICENSE`, and a version tag (`v1.2.3` or `1.2.3`) publishes a release. An annotated tag's
-message (`git tag -a 1.2.3 -m "..."`) becomes the top of the release notes. Release exes carry a build attestation,
-which you can check with `gh attestation verify MemCleaner.exe --repo rube200/MemCleaner`.
+GitHub Actions checks the style, runs the tests and builds the exe for pushes and pull requests to `master`, skipping
+changes that only touch Markdown files or `LICENSE`, and a version tag (`v1.2.3` or `1.2.3`) publishes a release. An
+annotated tag's message (`git tag -a 1.2.3 -m "..."`) becomes the top of the release notes. Release exes carry a build
+attestation, which you can check with `gh attestation verify MemCleaner.exe --repo rube200/MemCleaner`.
 
 ## License
 
