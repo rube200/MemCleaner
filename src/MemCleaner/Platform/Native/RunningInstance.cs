@@ -8,6 +8,11 @@ internal sealed class RunningInstance : IRunningInstance
 {
     public const string WindowClass = App.Name + "Tray";
 
+    public string? ExePath()
+    {
+        return FindProcessId() is { } processId ? ProcessPath.Of(processId) : null;
+    }
+
     public bool SignalClean()
     {
         return Signal(WindowMessages.RemoteClean);
@@ -31,11 +36,16 @@ internal sealed class RunningInstance : IRunningInstance
         return !hwnd.IsNull && PInvoke.PostMessage(hwnd, message, default, default);
     }
 
-    private static unsafe SafeFileHandle? Open()
+    private static unsafe uint? FindProcessId()
     {
         var hwnd = PInvoke.FindWindow(WindowClass);
         uint processId;
-        if (hwnd.IsNull || PInvoke.GetWindowThreadProcessId(hwnd, &processId) == 0)
+        return hwnd.IsNull || PInvoke.GetWindowThreadProcessId(hwnd, &processId) == 0 ? null : processId;
+    }
+
+    private static SafeFileHandle? Open()
+    {
+        if (FindProcessId() is not { } processId)
             return null;
 
         var process = PInvoke.OpenProcess_SafeHandle(PROCESS_ACCESS_RIGHTS.PROCESS_SYNCHRONIZE, false, processId);

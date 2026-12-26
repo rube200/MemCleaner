@@ -18,4 +18,10 @@ public sealed class SystemEnvironmentTests
         Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
     }
+
+    [Fact]
+    public void GetLoggedInUser_ReturnsDomainAndUser()
+    {
+        Assert.Equal(2, new SystemEnvironment().GetLoggedInUser().Split('\\').Length);
+    }
 }
