@@ -14,6 +14,15 @@ internal sealed class RunningInstanceMock : IRunningInstance
 
     public uint? StopTimeoutMs { get; private set; }
 
+    public string? Exe { get; set; }
+
+    public Exception? ExePathFails { get; set; }
+
+    public string? ExePath()
+    {
+        return ExePathFails is null ? Exe : throw ExePathFails;
+    }
+
     public bool SignalClean()
     {
         _signals++;

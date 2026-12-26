@@ -20,7 +20,6 @@ internal static class Tooltip
             text += $"\nCache {ByteSize.Format(cached)}";
         if (lastClean is not { } clean)
             return text + (hotkey is null ? "\nClick to clean" : $"\nClick or {hotkey} to clean");
-
         var freed = clean.Freed is { } bytes ? $" (−{ByteSize.Format(bytes)})" : "";
         text += $"\nLast cleaned {TimeAgo(clean.Ago)}{freed}";
 

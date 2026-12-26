@@ -32,6 +32,20 @@ internal sealed class CompositionRoot : ILaunchActions
             .RelaunchAsAdministrator(args, purpose);
     }
 
+    public void ReportUnknownVersion(string problem)
+    {
+        _reporter.Report($"Could not check the version of the running {App.Name}", problem, Severity.Warning);
+    }
+
+    public bool CloseOlderVersion()
+    {
+        if (_services.RunningInstance.Close() is not { } problem)
+            return true;
+
+        _reporter.Report("Could not start the newer version", problem, Severity.Error);
+        return false;
+    }
+
     public int RunTray()
     {
         var cleaner = new Cleaner(_services.Memory, _services.Privileges);
@@ -50,7 +64,8 @@ internal sealed class CompositionRoot : ILaunchActions
 
     public int Run(string[] args)
     {
-        return new Launcher(_services.Environment, _services.RunningInstance, _services.SingleInstance, this).Run(args);
+        return new Launcher(_services.Environment, _services.RunningInstance, _services.SingleInstance,
+            _services.ExeCopy, this).Run(args);
     }
 
     public void ReportCrash(object exceptionObject)
@@ -63,6 +78,7 @@ internal sealed class CompositionRoot : ILaunchActions
 
     private StartupTask CreateStartupTask()
     {
-        return new StartupTask(_services.ScheduledTasks, _services.Environment);
+        return new StartupTask(_services.ScheduledTasks, _services.FileAccess, _services.ExeCopy,
+            _services.Environment);
     }
 }

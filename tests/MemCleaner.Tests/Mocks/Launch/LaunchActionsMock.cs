@@ -13,6 +13,12 @@ internal sealed class LaunchActionsMock : ILaunchActions
 
     public (string[] Args, string Purpose)? Relaunched { get; private set; }
 
+    public string? UnknownVersion { get; private set; }
+
+    public bool ClosedOlderVersion { get; private set; }
+
+    public bool OlderVersionCloses { get; set; } = true;
+
     public int Uninstall()
     {
         Ran = nameof(Uninstall);
@@ -24,6 +30,17 @@ internal sealed class LaunchActionsMock : ILaunchActions
         Ran = nameof(RelaunchAsAdministrator);
         Relaunched = (args, purpose);
         return RelaunchResult;
+    }
+
+    public void ReportUnknownVersion(string problem)
+    {
+        UnknownVersion = problem;
+    }
+
+    public bool CloseOlderVersion()
+    {
+        ClosedOlderVersion = OlderVersionCloses;
+        return OlderVersionCloses;
     }
 
     public int RunTray()

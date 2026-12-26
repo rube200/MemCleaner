@@ -1,38 +1,24 @@
-using System.Threading;
 using Windows.Win32;
 using MemCleaner.Platform;
+using MemCleaner.Tray;
 using MemCleaner.Tray.Native;
 
 namespace MemCleaner.Tests.Tray.Native;
 
+[Collection(nameof(HiddenDesktop))]
 public sealed class NativeWindowTests
 {
     private const nuint Timer = 1;
     private const uint TimerIntervalMs = 60_000;
+    private const uint KeyDown = 0x0100;
+    private const nuint Escape = 0x1B;
 
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private static readonly uint[] Handled = [WindowMessages.CleanDone, PInvoke.WM_DESTROY];
 
     [Fact]
     public void Window_GoesThroughItsWholeLife()
     {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                Live();
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-        });
-
-        thread.Start();
-
-        Assert.True(thread.Join(Timeout), "The window didn't finish in time.");
-        Assert.Null(failure);
+        HiddenDesktop.Run(Live);
     }
 
     private static void Live()
@@ -43,19 +29,19 @@ public sealed class NativeWindowTests
 
         Assert.Null(window.RegisterClass((message, _, _) =>
         {
-            if (message == WindowMessages.CleanDone)
+            switch (message)
             {
-                received.Add(message);
-                destroyError = window.Destroy();
-                return true;
+                case WindowMessages.CleanDone:
+                    received.Add(message);
+                    destroyError = window.Destroy();
+                    return true;
+                case PInvoke.WM_DESTROY:
+                    received.Add(message);
+                    window.Quit();
+                    return true;
+                default:
+                    return false;
             }
-
-            if (message != PInvoke.WM_DESTROY)
-                return false;
-
-            received.Add(message);
-            window.Quit();
-            return true;
         }));
         Assert.Null(window.Create());
         Assert.True(window.Exists);
@@ -65,6 +51,8 @@ public sealed class NativeWindowTests
         window.StopTimer(Timer);
         Assert.True(window.RegisterSessionNotifications());
         window.UnregisterSessionNotifications();
+        Assert.True(PInvoke.PostMessage(window.Handle, KeyDown, Escape, default));
+        Assert.Equal(MenuCommand.None, window.ShowMenu(0, 0, false, false));
         Assert.Null(window.Post(WindowMessages.CleanDone));
 
         window.RunMessageLoop();

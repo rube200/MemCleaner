@@ -104,6 +104,15 @@ internal sealed class TrayApp(
     private List<string> Start()
     {
         var warnings = window.Start();
+        try
+        {
+            startupTask.LockExe();
+        }
+        catch (Exception ex)
+        {
+            warnings.Add($"Could not lock {App.Name}.exe, so it can't copy itself to Program Files: {ex.Message}");
+        }
+
         if (!backgroundMode.Enter())
             warnings.Add("Could not turn on efficiency mode.");
 
@@ -122,6 +131,17 @@ internal sealed class TrayApp(
 
         try
         {
+            if (startupTask.OutdatedCopy() is { } outdated)
+            {
+                _startWithWindows = true;
+                if (Update(outdated) is { } updateProblem)
+                    warnings.Add(updateProblem);
+                else
+                    ShowInstalled($"{App.Name} is updated", outdated);
+
+                return warnings;
+            }
+
             (_startWithWindows, var locationWarning) = startupTask.SyncAtStartup();
             if (locationWarning is not null)
                 warnings.Add(locationWarning);
@@ -132,6 +152,18 @@ internal sealed class TrayApp(
         }
 
         return warnings;
+    }
+
+    private string? Update(string path)
+    {
+        try
+        {
+            return startupTask.InstallAndEnable(path);
+        }
+        catch (Exception ex)
+        {
+            return $"Could not update {path}: {ex.Message}";
+        }
     }
 
     private void Refresh()
@@ -151,6 +183,11 @@ internal sealed class TrayApp(
                     reporter.Report("Start with Windows", "It was already turned off outside MemCleaner.",
                         Severity.Warning);
             }
+            else if (startupTask.InstallPath() is { } path)
+            {
+                InstallAndStartWithWindows(path);
+                return;
+            }
             else if (startupTask.Enable() is { } locationProblem)
             {
                 reporter.Report("Can't start with Windows from here", locationProblem, Severity.Warning);
@@ -163,5 +200,24 @@ internal sealed class TrayApp(
         {
             reporter.Report("Could not change Start with Windows", ex.Message, Severity.Error, ex.ToString());
         }
+    }
+
+    private void InstallAndStartWithWindows(string path)
+    {
+        if (startupTask.InstallAndEnable(path) is { } problem)
+        {
+            reporter.Report("Can't start with Windows", problem, Severity.Warning);
+            return;
+        }
+
+        _startWithWindows = true;
+        ShowInstalled("Start with Windows is on", path);
+    }
+
+    private void ShowInstalled(string title, string path)
+    {
+        icon.Show(new Notification(title,
+            $"{App.Name} will start from {path}. Use that copy from now on; you can delete this one after you exit it.",
+            NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO));
     }
 }

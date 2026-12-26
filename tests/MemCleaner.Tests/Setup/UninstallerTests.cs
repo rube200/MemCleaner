@@ -17,14 +17,16 @@ public sealed class UninstallerTests : IDisposable
 
     private readonly ComMock _com = new();
     private readonly EnvironmentMock _environment = new();
+    private readonly ExeCopyMock _exeCopy = new();
     private readonly FileDeletionMock _files = new();
     private readonly ReportingMock _reporting = new();
     private readonly RunningInstanceMock _runningInstance = new();
     private readonly ScheduledTasksMock _tasks = new();
     private string? _root;
 
-    private Uninstaller Uninstaller => new(_com, _runningInstance, new StartupTask(_tasks, _environment), _files,
-        _environment, _reporting.Reporter);
+    private Uninstaller Uninstaller => new(_com, _runningInstance,
+        new StartupTask(_tasks, new FileAccessMock(), _exeCopy, _environment), _files, _environment,
+        _reporting.Reporter);
 
     private string Root => _root ??= Directory.CreateTempSubdirectory("MemCleaner test ").FullName;
 
@@ -53,6 +55,26 @@ public sealed class UninstallerTests : IDisposable
         Assert.Equal(0, Uninstaller.Run());
 
         Assert.Equal("Deleted MemCleaner.exe.", Assert.Single(_reporting.Notifier.Shown).Text);
+    }
+
+    [Theory]
+    [InlineData(true, "Removed the startup task. Deleted MemCleaner.exe.")]
+    [InlineData(false, "Deleted MemCleaner.exe.")]
+    public void Run_WhenAnotherCopyRemains_SaysWhereItIs(bool hasTask, string done)
+    {
+        const string exe = @"C:\Users\alex\Downloads\MemCleaner.exe";
+        if (hasTask)
+            _tasks.Commands[EnvironmentMock.StartupTaskName] = Exe;
+        _environment.ProcessPath = exe;
+        _exeCopy.Installed = true;
+
+        Assert.Equal(0, Uninstaller.Run());
+
+        Assert.Equal(new Notification("Not fully uninstalled",
+            $"Another copy is still at {Exe}. Run that one with --uninstall too. {done}",
+            NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO), Assert.Single(_reporting.Notifier.Shown));
+        Assert.Equal(exe, Assert.Single(_files.Moved).From);
+        Assert.Empty(_tasks.Commands);
     }
 
     [Fact]
@@ -208,7 +230,8 @@ public sealed class UninstallerTests : IDisposable
         var temp = Directory.CreateDirectory(Path.Combine(Root, "temp")).FullName;
         var environment = new EnvironmentMock { TempFolder = temp };
         var files = new RealFileDeletionMock();
-        var uninstaller = new Uninstaller(_com, _runningInstance, new StartupTask(_tasks, environment), files,
+        var uninstaller = new Uninstaller(_com, _runningInstance,
+            new StartupTask(_tasks, new FileAccessMock(), new ExeCopyMock(), environment), files,
             environment, _reporting.Reporter);
 
         string message;
@@ -231,7 +254,8 @@ public sealed class UninstallerTests : IDisposable
         File.WriteAllText(exe, "fake exe");
         var environment = new EnvironmentMock { TempFolder = Root };
         var files = new RealFileDeletionMock();
-        var uninstaller = new Uninstaller(_com, _runningInstance, new StartupTask(_tasks, environment), files,
+        var uninstaller = new Uninstaller(_com, _runningInstance,
+            new StartupTask(_tasks, new FileAccessMock(), new ExeCopyMock(), environment), files,
             environment, _reporting.Reporter);
 
         string message;

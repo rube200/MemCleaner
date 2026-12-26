@@ -49,6 +49,15 @@ public sealed class TooltipTests
             Tooltip.Build(Status, false, (TimeSpan.FromMinutes(5), 3 * Gb / 2), null));
     }
 
+    [Theory]
+    [InlineData("Ctrl+Alt+M", "Click or Ctrl+Alt+M to clean")]
+    [InlineData(null, "Click to clean")]
+    public void Build_AfterClean_StillSaysHowToClean(string? hotkey, string expected)
+    {
+        Assert.Equal($"RAM 50% — 8.0 GB / 16.0 GB\nCache 3.0 GB\nLast cleaned just now (−1.0 GB)\n{expected}",
+            Tooltip.Build(Status, false, (TimeSpan.Zero, Gb), hotkey));
+    }
+
     [Fact]
     public void Build_AfterCleanWithUnknownFreed_ShowsOnlyWhen()
     {

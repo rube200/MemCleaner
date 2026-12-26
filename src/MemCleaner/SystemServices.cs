@@ -16,6 +16,8 @@ internal sealed record SystemServices(
     INotifier Notifier,
     IScheduledTasks ScheduledTasks,
     IFileDeletion FileDeletion,
+    IFileAccess FileAccess,
+    IExeCopy ExeCopy,
     IMemory Memory,
     IPrivileges Privileges,
     IBackgroundMode BackgroundMode,

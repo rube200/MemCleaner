@@ -6,6 +6,10 @@ internal interface ILaunchActions
 
     int RelaunchAsAdministrator(string[] args, string purpose);
 
+    void ReportUnknownVersion(string problem);
+
+    bool CloseOlderVersion();
+
     int RunTray();
 
     int SignalStartingInstance();

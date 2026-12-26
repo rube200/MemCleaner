@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using MemCleaner.Reporting;
@@ -16,7 +15,6 @@ internal sealed class Uninstaller(
     public const string Switch = "--uninstall";
 
     private const string FailedTitle = "Not uninstalled";
-    private const uint ExitTimeoutMs = 5000;
     private const string ParkedExtension = ".deleted";
 
     public int Run()
@@ -25,22 +23,14 @@ internal sealed class Uninstaller(
         if (comResult.Failed)
             return Fail($"Could not start COM (error 0x{comResult.Value:X8}).");
 
-        bool stopped;
-        try
-        {
-            stopped = runningInstance.Stop(ExitTimeoutMs);
-        }
-        catch (Win32Exception ex)
-        {
-            return Fail($"Could not close the running {App.Name}: {ex.Message}");
-        }
+        if (runningInstance.Close() is { } problem)
+            return Fail(problem);
 
-        if (!stopped)
-            return Fail($"{App.Name} is still running. Exit it and try again.");
-
+        string? otherCopy;
         bool removedTask;
         try
         {
+            otherCopy = startupTask.OtherCopy();
             removedTask = startupTask.Disable();
         }
         catch (Exception ex)
@@ -52,7 +42,11 @@ internal sealed class Uninstaller(
         var deletion = environment.ProcessPath is { } exePath
             ? RemoveExe(exePath)
             : $"You can delete {App.Name}.exe now.";
-        reporter.Inform("Uninstalled", removed + deletion);
+        if (otherCopy is null)
+            reporter.Inform("Uninstalled", removed + deletion);
+        else
+            reporter.Inform("Not fully uninstalled",
+                $"Another copy is still at {otherCopy}. Run that one with {Switch} too. {removed}{deletion}");
         return 0;
     }
 
