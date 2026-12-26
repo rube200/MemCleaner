@@ -1,9 +1,10 @@
 using System.Globalization;
 using System.IO;
+using MemCleaner.Setup.Native;
 
 namespace MemCleaner.Reporting;
 
-internal sealed class LogFile(string folder) : ILogFile
+internal sealed class LogFile(string folder, bool adminOnly) : ILogFile
 {
     private const string FileName = "error.log";
     private const string OldFileName = "error.old.log";
@@ -21,10 +22,14 @@ internal sealed class LogFile(string folder) : ILogFile
         {
             lock (_lock)
             {
-                Directory.CreateDirectory(folder);
+                if (PrepareFolder() is { } problem)
+                    return problem;
 
                 var path = Path.Combine(folder, FileName);
                 var file = new FileInfo(path);
+                if (file.LinkTarget is not null)
+                    return $"{path} is a link.";
+
                 if (file is { Exists: true, Length: > MaxBytes })
                     File.Move(path, Path.Combine(folder, OldFileName), true);
 
@@ -44,7 +49,26 @@ internal sealed class LogFile(string folder) : ILogFile
 
     public static string DefaultFolder(IEnvironment environment)
     {
-        var root = environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var root = environment.GetFolderPath(environment.IsAdministrator
+            ? Environment.SpecialFolder.CommonApplicationData
+            : Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(root.Length > 0 ? root : environment.TempFolder, App.Name);
+    }
+
+    private string? PrepareFolder()
+    {
+        var directory = new DirectoryInfo(folder);
+        if (adminOnly)
+            directory.Create(AdminFileAccess.AdminOnlyFolder());
+        else
+            directory.Create();
+
+        directory.Refresh();
+        if (directory.LinkTarget is not null)
+            return $"{folder} is a link.";
+
+        return adminOnly && !AdminFileAccess.OnlyAdminsCanChange(directory.GetAccessControl())
+            ? $"{folder} can be changed without administrator rights."
+            : null;
     }
 }

@@ -19,6 +19,8 @@ internal sealed class EnvironmentMock : IEnvironment
         [Environment.SpecialFolder.ProgramFilesX86] = ProgramFilesX86
     };
 
+    public string LoggedInUser { get; set; } = UserId;
+
     public string? ProcessPath { get; set; } = InstalledExe;
 
     public bool IsAdministrator { get; set; } = true;
@@ -28,6 +30,11 @@ internal sealed class EnvironmentMock : IEnvironment
     public string UserName { get; set; } = User;
 
     public string TempFolder { get; init; } = @"C:\Temp";
+
+    public string GetLoggedInUser()
+    {
+        return LoggedInUser;
+    }
 
     public string GetFolderPath(Environment.SpecialFolder folder)
     {

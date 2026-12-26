@@ -8,7 +8,6 @@ internal readonly unsafe ref struct TaskFolder(ITaskFolder* folder, SysFreeStrin
     private const string RootFolder = @"\";
     private const int NoFlags = 0;
     private const int FirstAction = 1;
-    private const int NotFound = unchecked((int)0x80070002);
 
     public static TaskFolder OpenRoot(string taskName)
     {
@@ -77,7 +76,7 @@ internal readonly unsafe ref struct TaskFolder(ITaskFolder* folder, SysFreeStrin
 
     private static bool Found(HRESULT result)
     {
-        if (result.Value == NotFound)
+        if (result == PInvoke.HRESULT_FROM_WIN32(WIN32_ERROR.ERROR_FILE_NOT_FOUND))
             return false;
 
         result.ThrowOnFailure();

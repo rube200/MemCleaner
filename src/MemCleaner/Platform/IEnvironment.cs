@@ -12,5 +12,7 @@ internal interface IEnvironment
 
     string TempFolder { get; }
 
+    string GetLoggedInUser();
+
     string GetFolderPath(Environment.SpecialFolder folder);
 }

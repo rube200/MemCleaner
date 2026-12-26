@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Windows.Win32;
 using Windows.Win32.UI.Shell;
 using MemCleaner.Platform;
@@ -19,6 +20,7 @@ public sealed class CompositionRootTests
     ];
 
     private readonly EnvironmentMock _environment = new();
+    private readonly ExeCopyMock _exeCopy = new();
     private readonly FileDeletionMock _files = new();
     private readonly IconFactoryMock _icons = new();
     private readonly LogFileMock _logFile = new();
@@ -35,8 +37,9 @@ public sealed class CompositionRootTests
     public CompositionRootTests()
     {
         _root = new CompositionRoot(new SystemServices(new ComMock(), _environment, _singleInstance,
-            _runningInstance, _runAs, _logFile, new EventLogMock(), _notifier, _tasks, _files, _memory,
-            new PrivilegesMock(), new BackgroundModeMock(), _shell, _icons, _window, new FakeTimeProvider()));
+            _runningInstance, _runAs, _logFile, new EventLogMock(), _notifier, _tasks, _files,
+            new FileAccessMock(), _exeCopy, _memory, new PrivilegesMock(), new BackgroundModeMock(), _shell,
+            _icons, _window, new FakeTimeProvider()));
     }
 
     [Fact]
@@ -113,6 +116,55 @@ public sealed class CompositionRootTests
     }
 
     [Fact]
+    public void Run_StartWithWindowsWhenAnotherUserIsLoggedIn_ShowsWhyInTheTray()
+    {
+        _environment.LoggedInUser = @"OFFICE\sam";
+        _window.MenuChoice = MenuCommand.StartWithWindows;
+        _window.WhileRunning = () =>
+            Assert.True(_window.Send(WindowMessages.TrayIconCallback, lParam: PInvoke.WM_CONTEXTMENU));
+
+        Assert.Equal(0, _root.Run([]));
+
+        var warning = _shell.Calls[^1];
+        Assert.Equal(("Can't start with Windows from here",
+            @"MemCleaner runs as OFFICE\alex, but OFFICE\sam is logged in."), (warning.InfoTitle, warning.Info));
+        Assert.Empty(_tasks.Commands);
+    }
+
+    [Fact]
+    public void Run_StartWithWindowsFromDownloads_InstallsTheLockedExe()
+    {
+        const string exe = @"C:\Users\alex\Downloads\MemCleaner.exe";
+        _environment.ProcessPath = exe;
+        _exeCopy.Alone = true;
+        _window.MenuChoice = MenuCommand.StartWithWindows;
+        _window.WhileRunning = () =>
+            Assert.True(_window.Send(WindowMessages.TrayIconCallback, lParam: PInvoke.WM_CONTEXTMENU));
+
+        Assert.Equal(0, _root.Run([]));
+
+        Assert.Equal((exe, EnvironmentMock.InstalledExe), (_exeCopy.Locked, _exeCopy.Copied));
+        Assert.Equal(EnvironmentMock.InstalledExe, _tasks.Commands[EnvironmentMock.StartupTaskName]);
+        Assert.Equal("Start with Windows is on", _shell.Calls[^1].InfoTitle);
+    }
+
+    [Fact]
+    public void Run_NewerVersionFromDownloads_UpdatesTheInstalledCopy()
+    {
+        const string exe = @"C:\Users\alex\Downloads\MemCleaner.exe";
+        _tasks.Commands[EnvironmentMock.StartupTaskName] = EnvironmentMock.InstalledExe;
+        _environment.ProcessPath = exe;
+        _exeCopy.Installed = true;
+        _exeCopy.Alone = true;
+        _exeCopy.Versions[exe] = new Version(1, 2);
+
+        Assert.Equal(0, _root.Run([]));
+
+        Assert.Equal("MemCleaner is updated", _shell.Calls[^1].InfoTitle);
+        Assert.Equal((exe, EnvironmentMock.InstalledExe), (_exeCopy.Locked, _exeCopy.Copied));
+    }
+
+    [Fact]
     public void Run_RemoteExit_RemovesTheIconAndQuits()
     {
         _window.WhileRunning = () => Assert.True(_window.Send(WindowMessages.RemoteExit));
@@ -153,6 +205,20 @@ public sealed class CompositionRootTests
     }
 
     [Fact]
+    public void Run_UninstallFromDownloads_PointsToTheInstalledCopy()
+    {
+        _tasks.Commands[EnvironmentMock.StartupTaskName] = EnvironmentMock.InstalledExe;
+        _environment.ProcessPath = @"C:\Users\alex\Downloads\MemCleaner.exe";
+        _exeCopy.Installed = true;
+
+        Assert.Equal(0, _root.Run([Uninstaller.Switch]));
+
+        var shown = Assert.Single(_notifier.Shown);
+        Assert.Equal("Not fully uninstalled", shown.Title);
+        Assert.Contains(EnvironmentMock.InstalledExe, shown.Text);
+    }
+
+    [Fact]
     public void Run_WithoutAdministrator_RestartsAsAdministrator()
     {
         _environment.IsAdministrator = false;
@@ -173,6 +239,44 @@ public sealed class CompositionRootTests
         Assert.False(_window.LoopRan);
         Assert.Null(_runAs.Started);
         Assert.Empty(_notifier.Shown);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Run_NewerThanTheRunningOne_ClosesItAndStartsTheTray(bool closes)
+    {
+        const string running = @"C:\Old\MemCleaner.exe";
+        _runningInstance.Exe = running;
+        _runningInstance.Stopped = closes;
+        _exeCopy.Installed = true;
+        _exeCopy.Versions[running] = new Version(0, 9);
+
+        Assert.Equal(closes ? 0 : 1, _root.Run([]));
+
+        Assert.NotNull(_runningInstance.StopTimeoutMs);
+        Assert.Equal(closes, _window.LoopRan);
+        Notification[] expected = closes
+            ? []
+            :
+            [
+                new Notification("Could not start the newer version",
+                    "MemCleaner is still running. Exit it and try again.", NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR)
+            ];
+        Assert.Equal(expected, _notifier.Shown);
+    }
+
+    [Fact]
+    public void Run_WhenTheRunningVersionCannotBeRead_WarnsAndAsksItToClean()
+    {
+        _runningInstance.ExePathFails = new Win32Exception(5, "Access is denied.");
+        _runningInstance.AnswersAfter = 1;
+
+        Assert.Equal(0, _root.Run([]));
+
+        Assert.Equal(new Notification("Could not check the version of the running MemCleaner", "Access is denied.",
+            NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING), Assert.Single(_notifier.Shown));
+        Assert.False(_window.LoopRan);
     }
 
     [Fact]

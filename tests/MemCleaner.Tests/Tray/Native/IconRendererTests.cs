@@ -3,6 +3,7 @@ using MemCleaner.Tray.Native;
 
 namespace MemCleaner.Tests.Tray.Native;
 
+[Collection(nameof(IconRenderer))]
 public sealed class IconRendererTests
 {
     [Theory]

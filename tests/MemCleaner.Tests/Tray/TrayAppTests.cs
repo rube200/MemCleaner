@@ -8,7 +8,9 @@ namespace MemCleaner.Tests.Tray;
 
 public sealed class TrayAppTests
 {
+    private const string DownloadedExe = @"C:\Users\alex\Downloads\MemCleaner.exe";
     private static readonly TimeSpan FiveMinutes = TimeSpan.FromMinutes(5);
+
     private static readonly TimeSpan RemoteCleanCooldown = TimeSpan.FromSeconds(10);
 
     private static readonly MemoryStatus Before = new(16 * Gb, 8 * Gb, 50, 2 * Gb, 0, 1 * Gb);
@@ -18,6 +20,8 @@ public sealed class TrayAppTests
     private readonly BackgroundModeMock _backgroundMode = new();
     private readonly ComMock _com = new();
     private readonly EnvironmentMock _environment = new();
+    private readonly ExeCopyMock _exeCopy = new();
+    private readonly FileAccessMock _fileAccess = new();
     private readonly TrayIconMock _icon = new();
     private readonly MemoryMock _memory = new() { Status = Before, StatusAfterClean = After };
     private readonly PrivilegesMock _privileges = new();
@@ -30,11 +34,29 @@ public sealed class TrayAppTests
     {
         var cleaner = new Cleaner(_memory, _privileges);
         _app = new TrayApp(_window, _icon, cleaner, new CleanJob(cleaner, _backgroundMode),
-            new StartupTask(_tasks, _environment), _reporting.Reporter, _reporting.EventLog, _backgroundMode, _com,
-            _time);
+            new StartupTask(_tasks, _fileAccess, _exeCopy, _environment), _reporting.Reporter,
+            _reporting.EventLog, _backgroundMode, _com, _time);
     }
 
     private string LastTooltip => _icon.Updates[^1].Tooltip;
+
+    private void RunFromDownloads()
+    {
+        _environment.ProcessPath = DownloadedExe;
+        _exeCopy.Alone = true;
+        _window.MenuChoice = MenuCommand.StartWithWindows;
+        Assert.Equal(0, _app.Run());
+    }
+
+    private void RunWithOlderCopyInstalled()
+    {
+        _tasks.Commands[EnvironmentMock.StartupTaskName] = EnvironmentMock.InstalledExe;
+        _environment.ProcessPath = DownloadedExe;
+        _exeCopy.Installed = true;
+        _exeCopy.Alone = true;
+        _exeCopy.Versions[DownloadedExe] = new Version(1, 2);
+        Assert.Equal(0, _app.Run());
+    }
 
     [Fact]
     public void Run_StartsQuietlyAndRunsTheMessageLoop()
@@ -117,6 +139,78 @@ public sealed class TrayAppTests
         Assert.Equal(0, _app.Run());
 
         Assert.StartsWith("Start with Windows still starts MemCleaner from",
+            Assert.Single(_reporting.Notifier.Shown).Text);
+    }
+
+    [Fact]
+    public void Run_WhenTheStartupExeCanBeChanged_WarnsAndKeepsStartWithWindowsOn()
+    {
+        _tasks.Commands[EnvironmentMock.StartupTaskName] = EnvironmentMock.InstalledExe;
+        _fileAccess.Changeable = EnvironmentMock.InstalledExe;
+
+        Assert.Equal(0, _app.Run());
+        _window.OpenMenu();
+
+        Assert.StartsWith($"{EnvironmentMock.InstalledExe} can be changed without administrator rights.",
+            Assert.Single(_reporting.Notifier.Shown).Text);
+        Assert.True(_window.MenuShown!.Value.StartWithWindows);
+    }
+
+    [Fact]
+    public void Run_WhenStartWithWindowsUsesAnOlderCopy_ReplacesIt()
+    {
+        RunWithOlderCopyInstalled();
+
+        Assert.Equal(EnvironmentMock.InstalledExe, _exeCopy.Copied);
+        Assert.Equal(EnvironmentMock.InstalledExe, _tasks.Commands[EnvironmentMock.StartupTaskName]);
+        Assert.Equal("MemCleaner is updated", Assert.Single(_icon.Balloons).Title);
+        Assert.Empty(_reporting.Notifier.Shown);
+        Assert.True(_window.LoopRan);
+        _window.OpenMenu();
+        Assert.True(_window.MenuShown!.Value.StartWithWindows);
+    }
+
+    [Fact]
+    public void Run_WhenTheUpdateFails_WarnsAndKeepsRunning()
+    {
+        _exeCopy.CopyError = new InvalidOperationException("In use.");
+
+        RunWithOlderCopyInstalled();
+
+        Assert.Equal($"Could not update {EnvironmentMock.InstalledExe}: In use.",
+            Assert.Single(_reporting.Notifier.Shown).Text);
+        Assert.True(_window.LoopRan);
+    }
+
+    [Fact]
+    public void Run_WhenTheUpdatedCopyCanBeChanged_Warns()
+    {
+        _fileAccess.Changeable = EnvironmentMock.InstalledExe;
+
+        RunWithOlderCopyInstalled();
+
+        Assert.Equal($"{EnvironmentMock.InstalledExe} can be changed without administrator rights. " +
+                     "Exit MemCleaner, delete that and copy it there again.",
+            Assert.Single(_reporting.Notifier.Shown).Text);
+    }
+
+    [Fact]
+    public void Run_LocksTheExe()
+    {
+        Assert.Equal(0, _app.Run());
+
+        Assert.Equal(EnvironmentMock.InstalledExe, _exeCopy.Locked);
+    }
+
+    [Fact]
+    public void Run_WhenTheExeCannotBeLocked_WarnsAndKeepsRunning()
+    {
+        _exeCopy.LockError = new InvalidOperationException("In use.");
+
+        Assert.Equal(0, _app.Run());
+
+        Assert.True(_window.LoopRan);
+        Assert.Equal("Could not lock MemCleaner.exe, so it can't copy itself to Program Files: In use.",
             Assert.Single(_reporting.Notifier.Shown).Text);
     }
 
@@ -413,6 +507,71 @@ public sealed class TrayAppTests
         Assert.False(_window.MenuShown!.Value.StartWithWindows);
         Assert.Equal(2, _reporting.Notifier.Shown.Count);
         Assert.Equal("Can't start with Windows from here", _reporting.Notifier.Shown[0].Title);
+    }
+
+    [Fact]
+    public void Menu_StartWithWindows_WhenTheCopyThereIsNewer_UsesItAsItIs()
+    {
+        _exeCopy.Installed = true;
+        _exeCopy.Versions[EnvironmentMock.InstalledExe] = new Version(1, 1);
+        RunFromDownloads();
+
+        _window.OpenMenu();
+
+        Assert.Null(_exeCopy.Copied);
+        Assert.Equal(EnvironmentMock.InstalledExe, _tasks.Commands[EnvironmentMock.StartupTaskName]);
+        Assert.Equal("Start with Windows is on", Assert.Single(_icon.Balloons).Title);
+        Assert.Empty(_reporting.Notifier.Shown);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Menu_StartWithWindows_FromDownloads_InstallsAndTurnsItOn(bool installed)
+    {
+        _exeCopy.Installed = installed;
+        RunFromDownloads();
+
+        _window.OpenMenu();
+
+        Assert.Equal(EnvironmentMock.InstalledExe, _exeCopy.Copied);
+        Assert.Equal(EnvironmentMock.InstalledExe, _tasks.Commands[EnvironmentMock.StartupTaskName]);
+        Assert.Equal("Start with Windows is on", Assert.Single(_icon.Balloons).Title);
+        Assert.Empty(_reporting.Notifier.Shown);
+
+        _window.MenuChoice = MenuCommand.None;
+        _window.OpenMenu();
+        Assert.True(_window.MenuShown!.Value.StartWithWindows);
+    }
+
+    [Fact]
+    public void Menu_StartWithWindows_WhenTheCopyCanBeChanged_WarnsAndStaysOff()
+    {
+        _fileAccess.Changeable = EnvironmentMock.InstalledExe;
+        RunFromDownloads();
+
+        _window.OpenMenu();
+        _window.OpenMenu();
+
+        Assert.False(_window.MenuShown!.Value.StartWithWindows);
+        Assert.Equal("Can't start with Windows", _reporting.Notifier.Shown[0].Title);
+        Assert.Empty(_tasks.Commands);
+        Assert.Empty(_icon.Balloons);
+    }
+
+    [Fact]
+    public void Menu_StartWithWindows_WhenTheCopyFails_ReportsTheErrorAndStaysOff()
+    {
+        _exeCopy.CopyError = new InvalidOperationException("Disk full.");
+        RunFromDownloads();
+
+        _window.OpenMenu();
+        _window.OpenMenu();
+
+        Assert.False(_window.MenuShown!.Value.StartWithWindows);
+        Assert.Equal(new Notification("Could not change Start with Windows", "Disk full.",
+            NOTIFY_ICON_INFOTIP_FLAGS.NIIF_ERROR), _reporting.Notifier.Shown[0]);
+        Assert.Empty(_tasks.Commands);
     }
 
     [Fact]

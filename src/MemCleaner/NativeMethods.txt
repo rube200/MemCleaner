@@ -21,6 +21,7 @@ DrawText
 FindWindow
 FONT_WEIGHT
 GdiFlush
+GENERIC_ACCESS_RIGHTS
 GetCurrentProcess
 GetCurrentThread
 GetCursorPos
@@ -30,6 +31,7 @@ GetModuleHandle
 GetSystemMetricsForDpi
 GetWindowThreadProcessId
 GlobalMemoryStatusEx
+HRESULT_FROM_WIN32
 HWND_MESSAGE
 IDI_ERROR
 IDI_INFORMATION
@@ -89,6 +91,7 @@ THREAD_POWER_THROTTLING_STATE
 TRACK_POPUP_MENU_FLAGS
 TrackPopupMenuEx
 TranslateMessage
+UNICODE_STRING
 UnregisterHotKey
 WaitForSingleObject
 WC_STATIC
@@ -104,7 +107,10 @@ WM_RBUTTONUP
 WM_SETTINGCHANGE
 WM_TIMER
 WM_WTSSESSION_CHANGE
+WTS_CURRENT_SESSION
 WTS_SESSION_LOCK
 WTS_SESSION_UNLOCK
+WTSFreeMemory
+WTSQuerySessionInformation
 WTSRegisterSessionNotification
 WTSUnRegisterSessionNotification
