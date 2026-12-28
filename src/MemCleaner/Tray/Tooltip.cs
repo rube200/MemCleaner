@@ -18,10 +18,8 @@ internal static class Tooltip
             : $"{App.Name} — memory use unavailable";
         if (status?.Cached is { } cached)
             text += $"\nCache {ByteSize.Format(cached)}";
-        if (lastClean is not { } clean)
-            return text + (hotkey is null ? "\nClick to clean" : $"\nClick or {hotkey} to clean");
-        var freed = clean.Freed is { } bytes ? $" (−{ByteSize.Format(bytes)})" : "";
-        text += $"\nLast cleaned {TimeAgo(clean.Ago)}{freed}";
+        if (lastClean is var (ago, freed))
+            text += $"\nLast cleaned {TimeAgo(ago)}{(freed is { } bytes ? $" (−{ByteSize.Format(bytes)})" : "")}";
 
         return text + (hotkey is null ? "\nClick to clean" : $"\nClick or {hotkey} to clean");
     }
